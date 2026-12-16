@@ -146,7 +146,6 @@ final class NavigationModel: NSObject, ObservableObject, GMSNavigatorListener {
         switch status {
         case .noRouteFound: return "Маршрут не найден"
         case .networkError: return "Нет связи с сервером Google"
-        case .quotaCheckFailed: return "Ключ Google не подходит или исчерпана квота"
         case .locationUnavailable: return "Нет геопозиции"
         default: return "Маршрут не построен (код \(status.rawValue))"
         }
