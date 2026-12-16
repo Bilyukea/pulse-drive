@@ -53,7 +53,17 @@ struct CarPlacesView: View {
                         voice.stop()
                     } else {
                         // Фраза голосом попадает в поиск — дальше подсказки как при вводе.
-                        voice.start { phrase in search.query = phrase }
+                        voice.start { phrase in
+                            search.query = phrase
+                            // Названия улиц по-польски: Claude сверяет русскую и польскую расшифровки.
+                            let polish = voice.polishTranscript
+                            Task { @MainActor in
+                                if let better = await CommandParser.placeQuery(
+                                    phrase, polish: polish, near: CarTripService.shared.liveCoordinate) {
+                                    search.query = better
+                                }
+                            }
+                        }
                     }
                 } label: {
                     Image(systemName: voice.isListening ? "waveform" : "mic.fill")

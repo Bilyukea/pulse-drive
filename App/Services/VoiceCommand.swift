@@ -40,20 +40,44 @@ struct VoiceCommand: Decodable, Equatable {
 
 /// Разбор фразы: Claude, а без ключа или сети — простые правила на устройстве.
 enum CommandParser {
-    static func parse(_ text: String, savedPlaces: [String], navigating: Bool) async -> (VoiceCommand, viaClaude: Bool) {
-        if ClaudeAPI.isAvailable, let command = try? await askClaude(text, savedPlaces: savedPlaces, navigating: navigating) {
+    /// `polish` — та же фраза, распознанная польским распознавателем (для названий улиц и мест).
+    static func parse(_ text: String, polish: String = "", savedPlaces: [String], navigating: Bool,
+                      near: CLLocationCoordinate2D? = nil) async -> (VoiceCommand, viaClaude: Bool) {
+        if ClaudeAPI.isAvailable,
+           let command = try? await askClaude(text, polish: polish, savedPlaces: savedPlaces,
+                                              navigating: navigating, near: near) {
             return (command, true)
         }
         return (local(text), false)
     }
 
+    /// Поисковый запрос места из фразы — для голосового поиска в «Местах». nil — оставить как распознано.
+    static func placeQuery(_ text: String, polish: String, near: CLLocationCoordinate2D?) async -> String? {
+        guard ClaudeAPI.isAvailable,
+              let command = try? await askClaude(text, polish: polish, savedPlaces: [], navigating: false, near: near),
+              command.action == .navigate,
+              let destination = command.destination?.trimmingCharacters(in: .whitespaces),
+              !destination.isEmpty, destination != "home", destination != "work" else { return nil }
+        return destination
+    }
+
     // MARK: Claude
 
-    private static func askClaude(_ text: String, savedPlaces: [String], navigating: Bool) async throws -> VoiceCommand {
+    private static func askClaude(_ text: String, polish: String, savedPlaces: [String], navigating: Bool,
+                                  near: CLLocationCoordinate2D?) async throws -> VoiceCommand {
         let places = savedPlaces.isEmpty ? "нет" : savedPlaces.map { "«\($0)»" }.joined(separator: ", ")
+        let position = near.map { String(format: "Водитель сейчас около координат %.4f, %.4f.", $0.latitude, $0.longitude) } ?? ""
+        let heard = polish.isEmpty
+            ? text
+            : "Русский распознаватель: «\(text)»\nПольский распознаватель: «\(polish)»"
         let system = """
         Ты разбираешь голосовые команды водителя в автомобильном приложении Pulse Drive (Польша, язык обычно русский, \
         названия мест бывают польскими). Текст получен распознаванием речи и может содержать ошибки — восстанавливай смысл.
+        Одну и ту же фразу могут прислать в двух расшифровках — русским и польским распознавателем. Смысл команды \
+        бери из русской, а названия улиц, мест и адреса — из польской, в польском написании: русский распознаватель \
+        подгоняет их под русские слова (например, «Бронницкая 74» вместо «Prądnicka 74»). Если обе расшифровки \
+        искажены, восстанови название по настоящим улицам и местам рядом с водителем. Номер дома сохраняй.
+        \(position)
         Сохранённые места пользователя: \(places).
         Навигация сейчас \(navigating ? "идёт" : "не запущена").
         Действия:
@@ -84,7 +108,7 @@ enum CommandParser {
             "system": system,
             "tools": [["name": "command", "description": "Команда водителя", "input_schema": schema]],
             "tool_choice": ["type": "tool", "name": "command"],
-            "messages": [["role": "user", "content": text]],
+            "messages": [["role": "user", "content": heard]],
         ]
         var request = URLRequest(url: URL(string: "https://api.anthropic.com/v1/messages")!)
         request.httpMethod = "POST"
@@ -179,7 +203,7 @@ final class VoiceCommander: ObservableObject {
             show(nil)
             phase = .listening
             voice.start(hints: placeNames()) { [weak self] text in
-                Task { @MainActor in await self?.handle(text) }
+                Task { @MainActor in await self?.handle(text, polish: self?.voice.polishTranscript ?? "") }
             }
             // Если фраза не прозвучала или нет доступа — возвращаемся в покой.
             try? await Task.sleep(nanoseconds: 300_000_000)
@@ -199,10 +223,12 @@ final class VoiceCommander: ObservableObject {
 
     // MARK: Выполнение
 
-    private func handle(_ text: String) async {
+    private func handle(_ text: String, polish: String) async {
         phase = .thinking(text)
         let router = AppRouter.shared
-        let (command, viaClaude) = await CommandParser.parse(text, savedPlaces: placeNames(), navigating: router.navTarget != nil)
+        let (command, viaClaude) = await CommandParser.parse(
+            text, polish: polish, savedPlaces: placeNames(), navigating: router.navTarget != nil,
+            near: CarTripService.shared.liveCoordinate)
         phase = .idle
         let suffix = viaClaude || !ClaudeAPI.isAvailable ? "" : " (Claude недоступен, простой разбор)"
 

@@ -29,14 +29,21 @@ final class AppRouter: ObservableObject {
 }
 
 /// Распознавание голоса: одна фраза — пункт назначения.
+/// Фразу одновременно слушают два распознавателя — русский и польский: команда обычно звучит по-русски,
+/// а названия улиц — по-польски, и русский распознаватель их коверкает («Prądnicka» → «Бронницкая»).
 final class VoiceSearch: NSObject, ObservableObject {
     @Published private(set) var isListening = false
     @Published private(set) var transcript = ""
+    /// Та же фраза глазами польского распознавателя; пусто, если он недоступен.
+    private(set) var polishTranscript = ""
     @Published private(set) var problem: String?
 
     private let engine = AVAudioEngine()
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var task: SFSpeechRecognitionTask?
+    private var polishRequest: SFSpeechAudioBufferRecognitionRequest?
+    private var polishTask: SFSpeechRecognitionTask?
+    private let polishRecognizer = SFSpeechRecognizer(locale: Locale(identifier: "pl-PL"))
     private var silenceTimer: Timer?
     private var onFinish: ((String) -> Void)?
 
@@ -53,6 +60,7 @@ final class VoiceSearch: NSObject, ObservableObject {
         onFinish = done
         problem = nil
         transcript = ""
+        polishTranscript = ""
         SFSpeechRecognizer.requestAuthorization { status in
             DispatchQueue.main.async {
                 guard status == .authorized else {
@@ -91,11 +99,22 @@ final class VoiceSearch: NSObject, ObservableObject {
         if recognizer.supportsOnDeviceRecognition { request.requiresOnDeviceRecognition = true }
         request.contextualStrings = hints
         self.request = request
+        // Второй распознаватель — польский, на том же звуке.
+        var polish: SFSpeechAudioBufferRecognitionRequest?
+        if let polishRecognizer, polishRecognizer.isAvailable {
+            let second = SFSpeechAudioBufferRecognitionRequest()
+            second.shouldReportPartialResults = true
+            if polishRecognizer.supportsOnDeviceRecognition { second.requiresOnDeviceRecognition = true }
+            second.contextualStrings = hints
+            polish = second
+        }
+        polishRequest = polish
         let input = engine.inputNode
         let format = input.outputFormat(forBus: 0)
         input.removeTap(onBus: 0)
         input.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
             request.append(buffer)
+            polish?.append(buffer)
         }
         engine.prepare()
         do {
@@ -114,6 +133,15 @@ final class VoiceSearch: NSObject, ObservableObject {
                     if result.isFinal { self.finish() }
                 } else if error != nil {
                     self.finish()
+                }
+            }
+        }
+        if let polish, let polishRecognizer {
+            polishTask = polishRecognizer.recognitionTask(with: polish) { [weak self] result, _ in
+                guard let text = result?.bestTranscription.formattedString else { return }
+                DispatchQueue.main.async {
+                    guard let self, self.isListening else { return }
+                    self.polishTranscript = text
                 }
             }
         }
@@ -140,6 +168,10 @@ final class VoiceSearch: NSObject, ObservableObject {
         task?.cancel()
         request = nil
         task = nil
+        polishRequest?.endAudio()
+        polishTask?.cancel()
+        polishRequest = nil
+        polishTask = nil
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         let text = transcript.trimmingCharacters(in: .whitespaces)
         let callback = onFinish

@@ -119,6 +119,13 @@ final class NavigationModel: NSObject, ObservableObject, GMSNavigatorListener {
         mapView?.cameraMode = .following
     }
 
+    /// Ориентация карты: север сверху (вид сверху) или по ходу движения (с наклоном).
+    func setNorthUp(_ northUp: Bool) {
+        guard let mapView else { return }
+        mapView.followingPerspective = northUp ? .topDownNorthUp : .tilted
+        mapView.cameraMode = .following
+    }
+
     private func startRoute() {
         guard let mapView, !routed else { return }
         guard GoogleNav.canRoute else {
@@ -152,6 +159,7 @@ final class NavigationModel: NSObject, ObservableObject, GMSNavigatorListener {
             }
             mapView.navigator?.isGuidanceActive = true
             mapView.navigator?.voiceGuidance = .alertsAndGuidance
+            mapView.followingPerspective = UserDefaults.standard.bool(forKey: "nav.northUp") ? .topDownNorthUp : .tilted
             mapView.cameraMode = .following
             self.phase = .guiding
             self.updateRemaining()
@@ -286,13 +294,62 @@ struct GoogleNavigationMap: UIViewRepresentable {
 
 /// Окно YouTube (мобильный сайт). Одно на всё приложение: вход в аккаунт и место в ролике не теряются,
 /// когда окно закрывают и открывают снова.
-final class YouTubeBrowser: ObservableObject {
+/// Два режима: «поиск» — обычная страница YouTube, «просмотр» — в окне только сам ролик.
+final class YouTubeBrowser: NSObject, ObservableObject, WKNavigationDelegate, WKScriptMessageHandler {
     static let shared = YouTubeBrowser()
 
     let webView: WKWebView
+    /// Идентификатор ролика, открытого на странице; nil — открыт поиск или лента.
+    @Published private(set) var watchID: String?
+    /// Нажата кнопка «на весь экран» в плеере YouTube — растёт счётчик.
+    @Published private(set) var fullscreenTaps = 0
+    /// В окне показывать только ролик.
+    private(set) var watchOnly = false
     private var loaded = false
+    private var urlWatch: NSKeyValueObservation?
 
-    private init() {
+    /// Стили режима «просмотр» и перехват полноэкранного режима: ролик разворачивается внутри окна,
+    /// а не на весь экран телефона.
+    private static let script = """
+    (function () {
+      var css = 'html.pd-watch,html.pd-watch body{background:#000!important;overflow:hidden!important}'
+        + 'html.pd-watch #player-container-id{position:fixed!important;top:0!important;left:0!important;right:0!important;'
+        + 'bottom:0!important;width:100vw!important;height:100vh!important;max-height:none!important;'
+        + 'z-index:2147483000!important;background:#000!important;margin:0!important;transform:none!important}'
+        + 'html.pd-watch #player-container-id #player,html.pd-watch #player-container-id #movie_player,'
+        + 'html.pd-watch #player-container-id .html5-video-container{position:absolute!important;top:0!important;'
+        + 'left:0!important;width:100%!important;height:100%!important;padding:0!important;max-height:none!important}'
+        + 'html.pd-watch #player-container-id video{position:absolute!important;top:0!important;left:0!important;'
+        + 'width:100%!important;height:100%!important;object-fit:contain!important}'
+        + 'html.pd-watch ytm-mobile-topbar-renderer,html.pd-watch ytm-pivot-bar-renderer,'
+        + 'html.pd-watch #header-bar{display:none!important}';
+      function addStyle() {
+        if (document.getElementById('pd-style')) { return; }
+        var style = document.createElement('style');
+        style.id = 'pd-style';
+        style.textContent = css;
+        (document.head || document.documentElement).appendChild(style);
+      }
+      addStyle();
+      document.addEventListener('DOMContentLoaded', addStyle);
+      window.pdWatch = function (on) {
+        addStyle();
+        document.documentElement.classList.toggle('pd-watch', !!on);
+        window.dispatchEvent(new Event('resize'));
+      };
+      function tapped() {
+        try { window.webkit.messageHandlers.pulse.postMessage('fullscreen'); } catch (e) {}
+      }
+      var video = HTMLVideoElement.prototype;
+      video.webkitEnterFullscreen = tapped;
+      video.webkitEnterFullScreen = tapped;
+      Element.prototype.requestFullscreen = function () { tapped(); return Promise.resolve(); };
+      Element.prototype.webkitRequestFullscreen = tapped;
+      Element.prototype.webkitRequestFullScreen = tapped;
+    })();
+    """
+
+    private override init() {
         let configuration = WKWebViewConfiguration()
         configuration.allowsInlineMediaPlayback = true
         configuration.mediaTypesRequiringUserActionForPlayback = []
@@ -300,10 +357,52 @@ final class YouTubeBrowser: ObservableObject {
         configuration.websiteDataStore = .default()
         // Представляемся мобильным Safari: без этого Google не пускает ко входу в аккаунт.
         configuration.applicationNameForUserAgent = "Version/18.0 Mobile/15E148 Safari/604.1"
+        configuration.userContentController.addUserScript(
+            WKUserScript(source: Self.script, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         webView = WKWebView(frame: .zero, configuration: configuration)
         webView.allowsBackForwardNavigationGestures = true
         webView.isOpaque = false
         webView.backgroundColor = .black
+        super.init()
+        configuration.userContentController.add(self, name: "pulse")
+        webView.navigationDelegate = self
+        // YouTube меняет адрес без перезагрузки страницы — следим за ним.
+        urlWatch = webView.observe(\.url, options: [.new]) { [weak self] view, _ in
+            DispatchQueue.main.async { self?.addressChanged(view.url) }
+        }
+    }
+
+    private func addressChanged(_ url: URL?) {
+        var id: String?
+        if let url, url.host?.hasSuffix("youtube.com") == true {
+            if url.path == "/watch" {
+                id = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                    .queryItems?.first { $0.name == "v" }?.value
+            } else if url.path.hasPrefix("/shorts/") {
+                id = url.lastPathComponent
+            }
+        }
+        if id != watchID { watchID = id }
+        apply()
+    }
+
+    /// Показывать только ролик (режим «просмотр») или всю страницу (режим «поиск»).
+    func setWatchOnly(_ on: Bool) {
+        watchOnly = on
+        apply()
+    }
+
+    private func apply() {
+        webView.scrollView.isScrollEnabled = !(watchOnly && watchID != nil)
+        webView.evaluateJavaScript("window.pdWatch && window.pdWatch(\(watchOnly && watchID != nil))")
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        apply()
+    }
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        if message.body as? String == "fullscreen" { fullscreenTaps += 1 }
     }
 
     /// Открыть главную или результаты поиска.
@@ -358,26 +457,31 @@ struct YouTubeWindow: UIViewRepresentable {
 }
 
 /// Экран навигатора: карта Google, поверх неё свои панели в стиле iOS — манёвр сверху, время прибытия и кнопки снизу.
-/// Окно YouTube перетаскивается за верхнюю плашку и меняет размер за нижний правый угол;
-/// на плашке всегда видны скорость и превышение.
+/// Окно YouTube: в режиме «поиск» — страница YouTube на весь экран, в режиме «просмотр» — маленькое окно
+/// только с роликом; его перетаскивают за верхнюю плашку и меняют размер за нижний правый угол.
+/// На плашке всегда видны скорость и превышение.
 struct CarNavigationView: View {
     @StateObject private var model: NavigationModel
     @ObservedObject private var voice = VoiceCommander.shared
     @ObservedObject private var router = AppRouter.shared
     @ObservedObject private var service = CarTripService.shared
     @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var browser = YouTubeBrowser.shared
     @State private var showVideo = false
-    @State private var videoFull = false
+    /// Режим «поиск»: страница YouTube на весь экран. Иначе «просмотр»: окно только с роликом.
+    @State private var videoFull = true
+    @AppStorage("nav.northUp") private var northUp = false
     /// Положение (левый верхний угол) и размер окна видео — запоминаются между поездками.
-    @AppStorage("video.x") private var videoX = 12.0
-    @AppStorage("video.y") private var videoY = 150.0
-    @AppStorage("video.w") private var videoW = 0.0
-    @AppStorage("video.h") private var videoH = 240.0
+    @AppStorage("pip.x") private var videoX = 12.0
+    @AppStorage("pip.y") private var videoY = 112.0
+    @AppStorage("pip.w") private var videoW = 0.0
+    /// 0 — высота по ширине, 16:9.
+    @AppStorage("pip.h") private var videoH = 0.0
     @State private var dragStart: CGPoint?
     @State private var sizeStart: CGSize?
 
     private let stripHeight: CGFloat = 40
-    private let barHeight: CGFloat = 86
+    private let barHeight: CGFloat = 78
     private let headerHeight: CGFloat = 96
 
     init(target: NavTarget) {
@@ -395,19 +499,24 @@ struct CarNavigationView: View {
     var body: some View {
         GeometryReader { geometry in
             ZStack(alignment: .topLeading) {
+                Color(.systemBackground).ignoresSafeArea()
+                // Карта заканчивается над нижней панелью: машина и знак ограничения не прячутся под ней.
                 GoogleNavigationMap(model: model)
-                    .ignoresSafeArea()
+                    .ignoresSafeArea(edges: [.top, .horizontal])
+                    .padding(.bottom, barHeight)
 
-                VStack(spacing: 8) {
-                    header
-                    carChips
-                    messages
-                    Spacer()
-                    sideButtons
+                VStack(spacing: 0) {
+                    VStack(spacing: 8) {
+                        header
+                        carChips
+                        messages
+                        Spacer()
+                        sideButtons
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.bottom, 10)
                     bottomBar
                 }
-                .padding(.horizontal, 10)
-                .padding(.bottom, 4)
 
                 if showVideo {
                     videoPanel(in: geometry.size)
@@ -419,13 +528,13 @@ struct CarNavigationView: View {
             service.startMonitoring()
             // Карта создаётся чуть позже экрана.
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                model.setPadding(top: headerHeight + 8, bottom: barHeight + 8)
+                model.setPadding(top: headerHeight + 8, bottom: 0)
             }
         }
         .onDisappear {
             model.finish()
             voice.stop()
-            YouTubeBrowser.shared.pause()
+            browser.pause()
             service.stopMonitoring()
             UIApplication.shared.isIdleTimerDisabled = false
         }
@@ -442,9 +551,16 @@ struct CarNavigationView: View {
             if request.close {
                 closeVideo()
             } else {
-                YouTubeBrowser.shared.open(query: request.query)
-                showVideo = true
+                openVideo(query: request.query)
             }
+        }
+        // Выбран ролик — окно сворачивается в «просмотр»; ролик закрыт — возвращается «поиск».
+        .onChange(of: browser.watchID) { _, id in
+            setVideoMode(search: id == nil)
+        }
+        // Кнопка «на весь экран» в плеере YouTube разворачивает ролик внутри окна, а не на весь телефон.
+        .onChange(of: browser.fullscreenTaps) { _, _ in
+            if browser.watchID != nil { setVideoMode(search: !videoFull) }
         }
     }
 
@@ -564,6 +680,12 @@ struct CarNavigationView: View {
         HStack {
             Spacer()
             VStack(spacing: 10) {
+                roundButton(northUp ? "location.north.circle.fill" : "location.north.line.fill",
+                            tint: .white, foreground: northUp ? .red : .blue,
+                            label: northUp ? "Карта: север сверху" : "Карта: по ходу движения") {
+                    northUp.toggle()
+                    model.setNorthUp(northUp)
+                }
                 roundButton("location.fill", tint: .white, foreground: .blue, label: "К машине на карте") {
                     model.recenter()
                 }
@@ -572,8 +694,7 @@ struct CarNavigationView: View {
                     if showVideo {
                         closeVideo()
                     } else {
-                        YouTubeBrowser.shared.open(query: nil)
-                        showVideo = true
+                        openVideo(query: nil)
                     }
                 }
                 roundButton(voice.isListening ? "waveform" : "mic.fill",
@@ -632,25 +753,38 @@ struct CarNavigationView: View {
             }
             .accessibilityLabel("Закончить навигацию")
         }
-        .padding(.horizontal, 18)
-        .frame(maxWidth: .infinity, minHeight: barHeight)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
-        .shadow(color: .black.opacity(0.2), radius: 8, y: 2)
+        .padding(.horizontal, 20)
+        .frame(maxWidth: .infinity)
+        .frame(height: barHeight)
+        .background(Color(.systemBackground))
     }
 
     // MARK: - Видео
 
+    private func openVideo(query: String?) {
+        browser.open(query: query)
+        // Есть открытый ролик и не просили искать — сразу «просмотр», иначе «поиск».
+        let searching = !(query ?? "").isEmpty || browser.watchID == nil
+        setVideoMode(search: searching)
+        showVideo = true
+    }
+
     private func closeVideo() {
         showVideo = false
-        videoFull = false
-        YouTubeBrowser.shared.pause()
+        browser.pause()
+    }
+
+    /// «Поиск» — страница целиком на весь экран; «просмотр» — в окне только ролик.
+    private func setVideoMode(search: Bool) {
+        videoFull = search
+        browser.setWatchOnly(!search)
     }
 
     /// Рамка окна видео в пределах экрана.
     private func videoFrame(in size: CGSize) -> CGRect {
         if videoFull { return CGRect(origin: .zero, size: size) }
         let width = min(max(videoW > 0 ? videoW : size.width - 24, 200), size.width)
-        let height = min(max(videoH, 120), size.height - stripHeight)
+        let height = min(max(videoH > 0 ? videoH : width * 9 / 16, 120), size.height - stripHeight)
         let x = min(max(videoX, 0), size.width - width)
         let y = min(max(videoY, 0), size.height - height - stripHeight)
         return CGRect(x: x, y: y, width: width, height: height + stripHeight)
@@ -725,24 +859,37 @@ struct CarNavigationView: View {
             }
             Spacer(minLength: 0)
             Menu {
-                Button("Главная YouTube", systemImage: "house") { YouTubeBrowser.shared.home() }
-                Button("Войти в аккаунт Google", systemImage: "person.crop.circle") {
-                    videoFull = true
-                    YouTubeBrowser.shared.signIn()
+                Button("Главная YouTube", systemImage: "house") {
+                    setVideoMode(search: true)
+                    browser.home()
                 }
-                Button("Назад", systemImage: "chevron.backward") { YouTubeBrowser.shared.webView.goBack() }
-                Button("Обновить", systemImage: "arrow.clockwise") { YouTubeBrowser.shared.webView.reload() }
+                Button("Войти в аккаунт Google", systemImage: "person.crop.circle") {
+                    setVideoMode(search: true)
+                    browser.signIn()
+                }
+                Button("Назад", systemImage: "chevron.backward") { browser.webView.goBack() }
+                Button("Обновить", systemImage: "arrow.clockwise") { browser.webView.reload() }
             } label: {
                 Image(systemName: "ellipsis.circle").font(.headline).frame(width: 34, height: stripHeight)
             }
-            Button {
-                videoFull.toggle()
-            } label: {
-                Image(systemName: videoFull ? "arrow.down.right.and.arrow.up.left" : "arrow.up.backward.and.arrow.down.forward")
-                    .font(.headline)
-                    .frame(width: 34, height: stripHeight)
+            if videoFull {
+                // «Просмотр» доступен, когда на странице открыт ролик.
+                if browser.watchID != nil {
+                    Button {
+                        setVideoMode(search: false)
+                    } label: {
+                        Image(systemName: "pip.enter").font(.headline).frame(width: 34, height: stripHeight)
+                    }
+                    .accessibilityLabel("Просмотр: ролик в окне")
+                }
+            } else {
+                Button {
+                    setVideoMode(search: true)
+                } label: {
+                    Image(systemName: "magnifyingglass").font(.headline).frame(width: 34, height: stripHeight)
+                }
+                .accessibilityLabel("Поиск на YouTube")
             }
-            .accessibilityLabel(videoFull ? "Свернуть в окно" : "На весь экран")
             Button {
                 closeVideo()
             } label: {
@@ -753,7 +900,7 @@ struct CarNavigationView: View {
         .padding(.leading, 12)
         .padding(.trailing, 4)
         .foregroundStyle(.white)
-        .background(speeding ? Color.red : Color.black.opacity(0.9))
+        .background(speeding ? Color.red : Color.black)
         .contentShape(Rectangle())
     }
 }
