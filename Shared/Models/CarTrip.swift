@@ -177,6 +177,19 @@ enum OBDMath {
         return Double(b[0])
     }
 
+    /// Расчётная нагрузка двигателя, % (0104).
+    static func load(_ response: String) -> Double? {
+        guard let b = payload(response, prefix: "4104"), b.count >= 1 else { return nil }
+        return Double(b[0]) * 100 / 255
+    }
+
+    /// Напряжение на разъёме, В — ответ адаптера на ATRV, например «14.1V».
+    static func voltage(_ response: String) -> Double? {
+        let digits = response.filter { $0.isNumber || $0 == "." }
+        guard let value = Double(digits), value > 5, value < 20 else { return nil }
+        return value
+    }
+
     /// Обороты двигателя, об/мин (010C).
     static func rpm(_ response: String) -> Double? {
         guard let b = payload(response, prefix: "410C"), b.count >= 2 else { return nil }

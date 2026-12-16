@@ -25,6 +25,10 @@ enum CarPrefs {
     /// Протокол шины машины, который нашёл адаптер (номер для команды ATSP). С ним адаптер
     /// не ищет протокол заново при выключенном зажигании и отвечает быстро.
     static let busProtocol = "car.busProtocol"
+    /// Цена топлива за литр — для стоимости поездки.
+    static let fuelPrice = "car.fuelPrice"
+    /// Расчётный остаток топлива в баке, л: вводится после заправки и убывает по оценке расхода.
+    static let tankLiters = "car.tankLiters"
 
     static let defaultStopTimeout = 180
     static let defaultMinTripMeters = 200
@@ -242,6 +246,12 @@ final class CarTripService: NSObject, ObservableObject, CLLocationManagerDelegat
     @Published private(set) var liveSpeed: Double?
     @Published private(set) var liveRPM: Double?
     @Published private(set) var liveCoolant: Double?
+    /// Расчётная нагрузка двигателя, %.
+    @Published private(set) var liveLoad: Double?
+    /// Напряжение бортовой сети, В.
+    @Published private(set) var liveVoltage: Double?
+    /// Сколько литров этой поездки уже вычтено из расчётного остатка в баке.
+    private var fuelSeen = 0.0
     @Published private(set) var liveFuelLevel: Double?
     @Published private(set) var liveDistanceKm = 0.0
     @Published private(set) var liveFuelLiters: Double?
@@ -398,6 +408,8 @@ final class CarTripService: NSObject, ObservableObject, CLLocationManagerDelegat
         var maf: Double?
         var coolant: Double?
         var fuelLevel: Double?
+        var load: Double?
+        var voltage: Double?
     }
 
     private func supports(_ pid: Int) -> Bool { supported.isEmpty || supported.contains(pid) }
@@ -407,6 +419,9 @@ final class CarTripService: NSObject, ObservableObject, CLLocationManagerDelegat
         cycleIndex += 1
         var commands = ["010C", "010D"]
         if CarPrefs.flag(CarPrefs.readFuel), supports(0x10) { commands.append("0110") }
+        // Нагрузка меняется быстро — через цикл; напряжение и температура — редко.
+        if cycleIndex % 2 == 0, supports(0x04) { commands.append("0104") }
+        if cycleIndex % 10 == 1 { commands.append("ATRV") }
         if cycleIndex % 30 == 1 {
             if CarPrefs.flag(CarPrefs.readCoolant), supports(0x05) { commands.append("0105") }
             if CarPrefs.flag(CarPrefs.readFuelLevel), supports(0x2F) { commands.append("012F") }
@@ -432,6 +447,8 @@ final class CarTripService: NSObject, ObservableObject, CLLocationManagerDelegat
                 case "010C": reading.rpm = OBDMath.rpm(response)
                 case "010D": reading.speed = OBDMath.speed(response)
                 case "0110": reading.maf = OBDMath.maf(response)
+                case "0104": reading.load = OBDMath.load(response)
+                case "ATRV": reading.voltage = OBDMath.voltage(response)
                 case "0105": reading.coolant = OBDMath.coolant(response)
                 case "012F": reading.fuelLevel = OBDMath.fuelLevel(response)
                 default: break
@@ -461,6 +478,8 @@ final class CarTripService: NSObject, ObservableObject, CLLocationManagerDelegat
         liveFuelRate = reading.maf.map { OBDMath.fuelRate(mafGramsPerSecond: $0) * 3600 * CarPrefs.fuelCorrection }
         if let coolant = reading.coolant { liveCoolant = coolant }
         if let level = reading.fuelLevel { liveFuelLevel = level }
+        if let load = reading.load { liveLoad = load }
+        if let voltage = reading.voltage { liveVoltage = voltage }
 
         let alive = (reading.rpm ?? 0) > 0 || (reading.speed ?? 0) > 0
         engineAlive = alive
@@ -496,6 +515,16 @@ final class CarTripService: NSObject, ObservableObject, CLLocationManagerDelegat
         guard let draft else { return }
         liveDistanceKm = draft.distanceKm
         liveFuelLiters = draft.hasFuel ? draft.fuelLiters * CarPrefs.fuelCorrection : nil
+        // Расчётный остаток в баке убывает на израсходованное с прошлого обновления.
+        if let liters = liveFuelLiters {
+            let burned = liters - fuelSeen
+            let defaults = UserDefaults.standard
+            let tank = defaults.double(forKey: CarPrefs.tankLiters)
+            if burned > 0, burned < 2, tank > 0 {
+                defaults.set(max(0, tank - burned), forKey: CarPrefs.tankLiters)
+            }
+            fuelSeen = liters
+        }
         liveStart = draft.start
         // Карту обновляем не чаще раза в 3 с: очистка трека на длинной поездке не бесплатная.
         if Date().timeIntervalSince(lastTrackPublish) >= 3 {
@@ -508,6 +537,7 @@ final class CarTripService: NSObject, ObservableObject, CLLocationManagerDelegat
 
     private func beginTrip(at now: Date, manual: Bool = false) {
         var fresh = TripDraft(start: now, lastAlive: now)
+        fuelSeen = 0
         fresh.manual = manual
         draft = fresh
         isRecording = true

@@ -634,6 +634,9 @@ struct CarNavigationView: View {
     /// Панель управления (подсказки, ориентация, «Завершить») показывается по касанию карты и сама прячется.
     @State private var panelShown = false
     @State private var searchShown = false
+    /// Параметры движения поверх карты: включаются кнопкой, набор выбирается долгим нажатием на неё.
+    @AppStorage("nav.gaugesShown") private var gaugesShown = false
+    @State private var gaugePickerShown = false
     @State private var searchText = ""
     @State private var panelTask: Task<Void, Never>?
     /// Положение (левый верхний угол) и размер окна видео — запоминаются между поездками.
@@ -674,8 +677,13 @@ struct CarNavigationView: View {
                     VStack(spacing: 8) {
                         header
                         if let warning = radar.warning { radarBanner(warning) }
-                        carChips
                         messages
+                        if gaugesShown {
+                            HStack {
+                                GaugeOverlay()
+                                Spacer(minLength: 0)
+                            }
+                        }
                         Spacer()
                         // Кнопки и панель появляются по касанию карты; микрофон остаётся, пока слушает.
                         if panelShown || voice.isListening || guide.phase != .idle { sideButtons }
@@ -723,6 +731,9 @@ struct CarNavigationView: View {
                 onDestination: { model.reroute(to: NavTarget(name: $0.name, lat: $0.lat, lon: $0.lon)) })
                 .presentationDetents([.medium, .large])
                 .presentationBackgroundInteraction(.enabled(upThrough: .medium))
+        }
+        .sheet(isPresented: $gaugePickerShown) {
+            GaugePicker().presentationDetents([.medium, .large])
         }
         .onDisappear {
             model.finish()
@@ -846,17 +857,6 @@ struct CarNavigationView: View {
 
     // MARK: - Данные адаптера и сообщения
 
-    @ViewBuilder
-    private var carChips: some View {
-        if service.liveRPM != nil || per100 != nil {
-            HStack(spacing: 8) {
-                if let rpm = service.liveRPM { chip("\(Int(rpm))", "об/мин") }
-                if let per100 { chip(per100.short, "л/100") }
-                Spacer()
-            }
-        }
-    }
-
     private var messages: some View {
         VStack(spacing: 6) {
             VoiceStatusBanner()
@@ -875,16 +875,6 @@ struct CarNavigationView: View {
             .foregroundStyle(.black)
     }
 
-    private func chip(_ value: String, _ unit: String) -> some View {
-        HStack(spacing: 4) {
-            Text(value).font(.subheadline.weight(.bold).monospacedDigit())
-            Text(unit).font(.caption)
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 5)
-        .background(.regularMaterial, in: Capsule())
-    }
-
     // MARK: - Низ: кнопки и время прибытия
 
     private var sideButtons: some View {
@@ -897,6 +887,23 @@ struct CarNavigationView: View {
                             label: "Гид: что интересного рядом") {
                     guide.toggle()
                 }
+                // Нажатие — показать или скрыть параметры, долгое нажатие — выбрать, какие.
+                Image(systemName: "gauge.with.dots.needle.67percent")
+                    .font(.title2.weight(.semibold))
+                    .foregroundStyle(gaugesShown ? Color.white : Color.purple)
+                    .frame(width: 60, height: 60)
+                    .background(gaugesShown ? Color.purple : Color.white, in: Circle())
+                    .shadow(color: .black.opacity(0.25), radius: 4, y: 2)
+                    .onTapGesture {
+                        gaugesShown.toggle()
+                        revealPanel()
+                    }
+                    .onLongPressGesture(minimumDuration: 0.5) {
+                        gaugesShown = true
+                        gaugePickerShown = true
+                    }
+                    .accessibilityLabel("Параметры движения на карте")
+                    .accessibilityAddTraits(.isButton)
                 roundButton("magnifyingglass", tint: .white, foreground: .blue, label: "Поиск по карте") {
                     searchText = ""
                     searchShown = true
