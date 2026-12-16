@@ -3,7 +3,7 @@ import CoreLocation
 
 /// Гид: по нажатию рассказывает вслух об интересных местах рядом с машиной —
 /// культурных, природных, инженерных, исторических.
-/// Места и факты берутся из польской Википедии (статьи с координатами рядом), рассказ по-русски составляет Claude.
+/// Места — из Википедии (pl, ru, en) и OpenStreetMap рядом; Claude уточняет их веб-поиском и рассказывает по-русски.
 @MainActor
 final class TourGuide: ObservableObject {
     static let shared = TourGuide()
@@ -77,32 +77,60 @@ final class TourGuide: ObservableObject {
                 speak(story, titles: titles)
             } catch {
                 guard phase == .searching else { return }
-                fail("Не удалось получить рассказ — проверьте связь")
+                fail("Не удалось получить рассказ: " + ClaudeAPIError.describe(error))
             }
         }
     }
 
-    // MARK: Места рядом (Википедия)
+    // MARK: Места рядом (Википедия на трёх языках + OpenStreetMap)
 
+    /// Всё, что удалось собрать: Википедии и карта опрашиваются параллельно, отказ одной не мешает остальным.
     private static func sights(near: CLLocationCoordinate2D, course: Double?) async throws -> [Sight] {
+        async let polish = try? wikiSights(lang: "pl", near: near, course: course, rounds: 3)
+        async let russian = try? wikiSights(lang: "ru", near: near, course: course, rounds: 1)
+        async let english = try? wikiSights(lang: "en", near: near, course: course, rounds: 1)
+        async let osm = try? mapSights(near: near, course: course)
+        let lists = await [polish, russian, english, osm]
+        if lists.allSatisfy({ $0 == nil }) { throw URLError(.notConnectedToInternet) }
+        var result: [Sight] = []
+        for sight in lists.compactMap({ $0 }).joined() {
+            // Один и тот же объект из разных источников склеиваем: близко и похоже по названию.
+            if let index = result.firstIndex(where: { abs($0.meters - sight.meters) < 150 && same($0.title, sight.title) }) {
+                if result[index].text.count < 900, !sight.text.isEmpty {
+                    result[index].text += " | " + sight.text
+                }
+                if result[index].note.isEmpty { result[index].note = sight.note }
+            } else {
+                result.append(sight)
+            }
+        }
+        return result.sorted { $0.meters < $1.meters }
+    }
+
+    private static func same(_ a: String, _ b: String) -> Bool {
+        let x = a.lowercased(), y = b.lowercased()
+        return x == y || x.contains(y) || y.contains(x)
+    }
+
+    private static func wikiSights(lang: String, near: CLLocationCoordinate2D, course: Double?, rounds: Int) async throws -> [Sight] {
         var pages: [Int: [String: Any]] = [:]
         var extra: [String: String] = [:]
         // Начало статьи отдают по 20 штук за запрос — добираем продолжением.
-        for _ in 0..<3 {
-            var components = URLComponents(string: "https://pl.wikipedia.org/w/api.php")!
+        for _ in 0..<rounds {
+            var components = URLComponents(string: "https://\(lang).wikipedia.org/w/api.php")!
             var items: [String: String] = [
                 "action": "query", "format": "json",
                 "generator": "geosearch",
                 "ggscoord": String(format: "%.5f|%.5f", near.latitude, near.longitude),
                 "ggsradius": "10000", "ggslimit": "50",
                 "prop": "coordinates|description|extracts",
-                "exintro": "1", "explaintext": "1", "exsentences": "3", "exlimit": "20", "colimit": "50",
+                "exintro": "1", "explaintext": "1", "exsentences": "4", "exlimit": "20", "colimit": "50",
             ]
             items.merge(extra) { _, new in new }
             components.queryItems = items.map { URLQueryItem(name: $0.key, value: $0.value) }
             var request = URLRequest(url: components.url!)
             request.timeoutInterval = 10
-            request.setValue("PulseDrive/1.4 (personal iOS app)", forHTTPHeaderField: "User-Agent")
+            request.setValue("PulseDrive/1.7 (personal iOS app)", forHTTPHeaderField: "User-Agent")
             let (data, _) = try await URLSession.shared.data(for: request)
             guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { break }
             let found = (json["query"] as? [String: Any])?["pages"] as? [String: [String: Any]] ?? [:]
@@ -123,11 +151,61 @@ final class TourGuide: ObservableObject {
                   let point = (page["coordinates"] as? [[String: Any]])?.first,
                   let lat = point["lat"] as? Double, let lon = point["lon"] as? Double else { return nil }
             let meters = here.distance(from: CLLocation(latitude: lat, longitude: lon))
-            let text = String((page["extract"] as? String ?? "").prefix(500))
+            let text = String((page["extract"] as? String ?? "").prefix(600))
             return Sight(title: title, note: page["description"] as? String ?? "", text: text, meters: meters,
                          direction: direction(from: near, toLat: lat, lon: lon, course: course))
         }
-        .sorted { $0.meters < $1.meters }
+    }
+
+    /// Достопримечательности с карты OpenStreetMap: руины, смотровые, пещеры, вершины, мосты — даже без статьи.
+    private static func mapSights(near: CLLocationCoordinate2D, course: Double?) async throws -> [Sight] {
+        let around = String(format: "around:6000,%.5f,%.5f", near.latitude, near.longitude)
+        let query = """
+        [out:json][timeout:12];
+        (
+          nwr[historic~"castle|ruins|monument|memorial|fort|archaeological_site|battlefield|manor|church|city_gate|tower"][name](\(around));
+          nwr[tourism~"attraction|viewpoint|museum"][name](\(around));
+          nwr[natural~"peak|cave_entrance|waterfall|rock|spring"][name](\(around));
+          nwr[man_made~"bridge|tower|windmill|watermill|lighthouse|mineshaft|adit"][name](\(around));
+          nwr[bridge][name][highway!~"."](\(around));
+        );
+        out center tags 120;
+        """
+        let servers = ["https://overpass-api.de/api/interpreter", "https://overpass.private.coffee/api/interpreter"]
+        var lastError: Error = URLError(.badServerResponse)
+        for server in servers {
+            do {
+                var request = URLRequest(url: URL(string: server)!)
+                request.httpMethod = "POST"
+                request.timeoutInterval = 14
+                request.setValue("PulseDrive/1.7 (personal iOS app)", forHTTPHeaderField: "User-Agent")
+                request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+                let encoded = query.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
+                request.httpBody = Data(("data=" + encoded).utf8)
+                let (data, response) = try await URLSession.shared.data(for: request)
+                guard (response as? HTTPURLResponse)?.statusCode == 200,
+                      let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let elements = json["elements"] as? [[String: Any]] else { continue }
+                let here = CLLocation(latitude: near.latitude, longitude: near.longitude)
+                return elements.compactMap { element -> Sight? in
+                    let tags = element["tags"] as? [String: String] ?? [:]
+                    let center = element["center"] as? [String: Double]
+                    guard let name = tags["name"],
+                          let lat = element["lat"] as? Double ?? center?["lat"],
+                          let lon = element["lon"] as? Double ?? center?["lon"] else { return nil }
+                    let kind = ["historic", "tourism", "natural", "man_made", "bridge", "heritage", "start_date",
+                                "ele", "description", "inscription", "architect", "denomination"]
+                        .compactMap { key in tags[key].map { "\(key)=\($0)" } }
+                        .joined(separator: ", ")
+                    let meters = here.distance(from: CLLocation(latitude: lat, longitude: lon))
+                    return Sight(title: name, note: "карта OSM: " + kind, text: "", meters: meters,
+                                 direction: direction(from: near, toLat: lat, lon: lon, course: course))
+                }
+            } catch {
+                lastError = error
+            }
+        }
+        throw lastError
     }
 
     /// «впереди», «слева»… относительно движения; без курса — по сторонам света.
@@ -156,22 +234,26 @@ final class TourGuide: ObservableObject {
     private static func story(about sights: [Sight], told: [String]) async throws -> (String, [String]) {
         let system = """
         Ты — гид в машине. Водитель едет по Польше и просит рассказать об интересном рядом. \
-        Тебе дают объекты из польской Википедии рядом с машиной: название, краткое описание, начало статьи, \
-        расстояние и направление относительно движения.
+        Тебе дают объекты рядом с машиной из Википедии (польской, русской, английской) и с карты OpenStreetMap: \
+        название, описание, начало статьи, расстояние и направление относительно движения.
         Выбери два-три самых интересных культурных, природных, инженерных или исторических объекта: \
         памятники, замки, форты, храмы с историей, мосты, заводы, шахты, заповедники, места событий. \
         Не бери жилые районы, приходы, обычные улицы, больницы и организации, если в них нет ничего примечательного. \
         При прочих равных предпочитай то, что впереди или сбоку по ходу движения и ближе.
-        Расскажи о них по-русски, живо, как хороший экскурсовод, — всего 120–180 слов. Текст будет прочитан вслух \
-        синтезатором речи: без списков, скобок, кавычек-ёлочек, сокращений и разметки; годы и числа пиши так, \
+        Расскажи о них по-русски, живо и содержательно, как хороший экскурсовод: история, люди, события, \
+        необычные детали, легенды (называя их легендами), — всего 170–260 слов. Текст будет прочитан вслух \
+        синтезатором речи: без списков, скобок, кавычек-ёлочек, сокращений, ссылок и разметки; годы и числа пиши так, \
         чтобы их было удобно слушать. Называй, где объект: «слева примерно в километре», «впереди через два километра». \
         Польские названия пиши русскими буквами, как их произносят.
-        Опирайся на данные статей. Известные тебе факты добавляй, только если уверен в них; ничего не выдумывай. \
-        Если ничего примечательного нет, скажи об этом одной фразой, а titles оставь пустым.
-        В titles верни названия выбранных объектов в точности как в списке.
+        Точность важнее красоты. Факты бери из данных, из веб-поиска, если он доступен (поищи подробности о выбранных \
+        объектах, одним-двумя запросами), и из собственных знаний — только то, в чём уверен, особенно даты, имена и числа. \
+        Если не уверен в детали, просто не упоминай её. Ничего не выдумывай и не путай объекты с похожими названиями.
+        Если ничего примечательного нет, скажи об этом одной фразой.
+        Формат ответа строго такой: сначала только текст рассказа, затем отдельной строкой ===, \
+        затем названия выбранных объектов через точку с запятой, в точности как в списке.
         Уже рассказано раньше, не повторяй: \(told.isEmpty ? "ничего" : told.joined(separator: "; ")).
         """
-        let list = sights.prefix(50).map { sight -> String in
+        let list = sights.prefix(70).map { sight -> String in
             let distance = sight.meters >= 1000
                 ? String(format: "%.1f км", sight.meters / 1000) : "\(Int(sight.meters / 50) * 50 + 50) м"
             var line = "• \(sight.title) — \(distance), \(sight.direction)"
@@ -180,19 +262,21 @@ final class TourGuide: ObservableObject {
             return line
         }
         .joined(separator: "\n")
-        let schema: [String: Any] = [
-            "type": "object",
-            "properties": [
-                "story": ["type": "string"],
-                "titles": ["type": "array", "items": ["type": "string"]],
-            ],
-            "required": ["story", "titles"],
-        ]
-        let input = try await ClaudeAPI.callTool(
-            model: model, system: system, user: list, tool: "story",
-            description: "Рассказ гида об интересных местах рядом", schema: schema, maxTokens: 900, timeout: 30)
-        let story = (input["story"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        return (story, input["titles"] as? [String] ?? [])
+        let text: String
+        do {
+            text = try await ClaudeAPI.callText(model: model, system: system, user: list,
+                                                maxTokens: 1800, timeout: 75, webSearches: 3)
+        } catch ClaudeAPIError.server(let status, _) where status == 400 {
+            // Веб-поиск не включён для ключа — рассказываем по данным и знаниям.
+            text = try await ClaudeAPI.callText(model: model, system: system, user: list,
+                                                maxTokens: 1500, timeout: 60, webSearches: 0)
+        }
+        let parts = text.components(separatedBy: "===")
+        let story = (parts.first ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let titles = parts.count > 1
+            ? parts[1].split(separator: ";").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+            : []
+        return (story, titles)
     }
 
     // MARK: Речь

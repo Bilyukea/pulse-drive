@@ -106,8 +106,9 @@ final class VoiceSearch: NSObject, ObservableObject {
         }
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.shouldReportPartialResults = true
-        // Речь распознаётся прямо в телефоне, без серверов Apple, если модель языка загружена.
-        if recognizer.supportsOnDeviceRecognition { request.requiresOnDeviceRecognition = true }
+        // Распознавание на устройстве обрывало фразу на первой короткой паузе («isFinal» через секунду),
+        // поэтому iOS сама выбирает: серверы Apple при связи, модель телефона без неё.
+        request.taskHint = .search
         request.contextualStrings = hints
         self.request = request
         // Второй распознаватель — польский, на том же звуке.
@@ -115,7 +116,7 @@ final class VoiceSearch: NSObject, ObservableObject {
         if let polishRecognizer, polishRecognizer.isAvailable {
             let second = SFSpeechAudioBufferRecognitionRequest()
             second.shouldReportPartialResults = true
-            if polishRecognizer.supportsOnDeviceRecognition { second.requiresOnDeviceRecognition = true }
+            second.taskHint = .search
             second.contextualStrings = hints
             polish = second
         }
@@ -139,12 +140,17 @@ final class VoiceSearch: NSObject, ObservableObject {
         task = recognizer.recognitionTask(with: request) { [weak self] result, error in
             DispatchQueue.main.async {
                 guard let self else { return }
+                guard self.isListening else { return }
                 if let result {
-                    self.transcript = result.bestTranscription.formattedString
+                    let text = result.bestTranscription.formattedString
+                    if !text.isEmpty { self.transcript = text }
                     self.restartSilenceTimer()
-                    if result.isFinal { self.finish() }
+                    // «Конец фразы» от распознавателя слушаем, только когда человек уже что-то сказал
+                    // и прошло хотя бы три секунды: иначе обрывается на вдохе.
+                    if result.isFinal, !self.transcript.isEmpty, self.elapsed > 3 { self.finish() }
                 } else if error != nil {
-                    self.finish()
+                    // Ошибка без текста в первые секунды — обычно «речь ещё не началась»: ждём таймер.
+                    if !self.transcript.isEmpty || self.elapsed > 6 { self.finish() }
                 }
             }
         }
@@ -154,14 +160,20 @@ final class VoiceSearch: NSObject, ObservableObject {
                 DispatchQueue.main.async {
                     guard let self, self.isListening else { return }
                     self.polishTranscript = text
+                    // Польская речь тоже продлевает ожидание, даже если русский распознаватель молчит.
+                    if !text.isEmpty { self.restartSilenceTimer() }
                 }
             }
         }
-        restartSilenceTimer(after: 6)
+        startedAt = Date()
+        restartSilenceTimer(after: 7)
     }
 
-    /// Пауза в речи 1,5 с — фраза закончена.
-    private func restartSilenceTimer(after seconds: TimeInterval = 1.5) {
+    private var startedAt = Date()
+    private var elapsed: TimeInterval { Date().timeIntervalSince(startedAt) }
+
+    /// Пауза в речи 2,2 с — фраза закончена.
+    private func restartSilenceTimer(after seconds: TimeInterval = 2.2) {
         silenceTimer?.invalidate()
         silenceTimer = Timer.scheduledTimer(withTimeInterval: seconds, repeats: false) { [weak self] _ in
             self?.finish()

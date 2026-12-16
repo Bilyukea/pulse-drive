@@ -36,13 +36,75 @@ enum ClaudeAPI {
         request.setValue("application/json", forHTTPHeaderField: "content-type")
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
         let (data, response) = try await URLSession.shared.data(for: request)
-        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
+        try check(data, response)
         guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               let content = json["content"] as? [[String: Any]],
               let input = content.first(where: { $0["type"] as? String == "tool_use" })?["input"] as? [String: Any] else {
             throw URLError(.cannotParseResponse)
         }
         return input
+    }
+
+    /// Обычный текстовый ответ; `webSearches` > 0 — Claude может сам поискать в интернете (серверный инструмент Anthropic).
+    static func callText(model: String, system: String, user: String,
+                         maxTokens: Int, timeout: TimeInterval, webSearches: Int = 0) async throws -> String {
+        var body: [String: Any] = [
+            "model": model,
+            "max_tokens": maxTokens,
+            "system": system,
+            "messages": [["role": "user", "content": user]],
+        ]
+        if webSearches > 0 {
+            body["tools"] = [["type": "web_search_20250305", "name": "web_search", "max_uses": webSearches]]
+        }
+        var request = URLRequest(url: URL(string: "https://api.anthropic.com/v1/messages")!)
+        request.httpMethod = "POST"
+        request.timeoutInterval = timeout
+        request.setValue(apiKey, forHTTPHeaderField: "x-api-key")
+        request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
+        request.setValue("application/json", forHTTPHeaderField: "content-type")
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        let (data, response) = try await URLSession.shared.data(for: request)
+        try check(data, response)
+        guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let content = json["content"] as? [[String: Any]] else {
+            throw URLError(.cannotParseResponse)
+        }
+        // После поиска текст приходит кусками (с цитатами) — склеиваем.
+        let text = content.filter { $0["type"] as? String == "text" }.compactMap { $0["text"] as? String }.joined()
+        if text.isEmpty { throw URLError(.cannotParseResponse) }
+        return text
+    }
+
+    private static func check(_ data: Data, _ response: URLResponse) throws {
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard status != 200 else { return }
+        let message = ((try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? [String: Any])?["message"] as? String
+        throw ClaudeAPIError.server(status: status, message: message ?? "")
+    }
+}
+
+enum ClaudeAPIError: Error {
+    case server(status: Int, message: String)
+
+    /// Понятная причина для водителя.
+    static func describe(_ error: Error) -> String {
+        if case let .server(status, message)? = error as? ClaudeAPIError {
+            switch status {
+            case 401: return "ключ Claude не принят"
+            case 429: return "слишком много запросов, попробуйте через минуту"
+            case 529, 503: return "Claude перегружен, попробуйте позже"
+            default: return "ошибка Claude \(status)" + (message.isEmpty ? "" : ": " + String(message.prefix(80)))
+            }
+        }
+        if let url = error as? URLError {
+            switch url.code {
+            case .timedOut: return "долго нет ответа"
+            case .notConnectedToInternet, .networkConnectionLost: return "нет связи"
+            default: return "сеть (\(url.code.rawValue))"
+            }
+        }
+        return error.localizedDescription
     }
 }
 
