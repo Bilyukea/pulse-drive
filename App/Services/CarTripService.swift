@@ -29,6 +29,8 @@ enum CarPrefs {
     static let fuelPrice = "car.fuelPrice"
     /// Расчётный остаток топлива в баке, л: вводится после заправки и убывает по оценке расхода.
     static let tankLiters = "car.tankLiters"
+    /// Предупреждать, если машина едет, а адаптер не на связи (не проснулся).
+    static let warnNoAdapter = "car.warnNoAdapter"
 
     static let defaultStopTimeout = 180
     static let defaultMinTripMeters = 200
@@ -319,6 +321,7 @@ final class CarTripService: NSObject, ObservableObject, CLLocationManagerDelegat
         link.activate()
         refreshLocationAccess()
         pruneOldSamples()
+        startDriveWatch()
     }
 
     /// Подтолкнуть журнал: включить связь и, если опрос адаптера заглох (система усыпляла приложение),
@@ -845,17 +848,20 @@ final class CarTripService: NSObject, ObservableObject, CLLocationManagerDelegat
 
     @Published private(set) var wakeReport: WakeReport?
     @Published private(set) var isConfiguringWake = false
+    /// Засыпание адаптера, как его показала последняя проверка: true — может засыпать, false — сон запрещён,
+    /// nil — не проверено или чип не позволяет.
+    @Published private(set) var adapterSleeps: Bool?
 
     /// Определить чип адаптера и напряжение бортсети.
     func identifyAdapter() {
         guard link.isReady, !isConfiguringWake else { return }
         isConfiguringWake = true
-        let commands = ["ATI", "AT@1", "STI", "STDI", "ATRV"]
+        let commands = ["ATI", "AT@1", "STI", "STDI", "ATRV", "ATPPS"]
         link.sendSequence(commands, timeout: 3) { [weak self] responses in
             guard let self else { return }
             var report = WakeReport()
             let texts = responses.map { ($0.map(OBDMath.clean) ?? "").replacingOccurrences(of: "\n", with: " ") }
-            for (command, text) in zip(commands, texts) {
+            for (command, text) in zip(commands, texts) where command != "ATPPS" {
                 report.lines.append("\(command) → \(text.isEmpty ? "нет ответа" : text)")
             }
             let ati = texts[0], sti = texts[2]
@@ -868,9 +874,102 @@ final class CarTripService: NSObject, ObservableObject, CLLocationManagerDelegat
             }
             let volts = texts[4].replacingOccurrences(of: "V", with: "")
             report.voltage = Double(volts)
+            if case .elm2 = report.chip { self.adapterSleeps = Self.sleepsAllowed(texts[5]) }
             self.wakeReport = report
             self.isConfiguringWake = false
         }
+    }
+
+    /// Разобрать таблицу ATPPS: параметр 0E (управление питанием ELM327 v2).
+    /// «0E:7AN» — наше значение включено: сон запрещён. Иначе действует заводское — может засыпать.
+    private static func sleepsAllowed(_ table: String) -> Bool? {
+        let flat = table.replacingOccurrences(of: " ", with: "").uppercased()
+        guard let range = flat.range(of: "0E:") else { return nil }
+        let entry = flat[range.upperBound...].prefix(3)
+        guard entry.count == 3 else { return nil }
+        return !(entry.hasPrefix("7A") && entry.hasSuffix("N"))
+    }
+
+    /// Разрешить или запретить адаптеру (ELM327 v2) засыпать.
+    ///
+    /// Параметр 0E — управление питанием. Значение 7A — то же, что заводское 9A, но со снятым старшим битом
+    /// «режимы пониженного питания включены»: адаптер не уходит в сон ни по молчанию, ни по зажиганию.
+    /// Разрешить сон — вернуть заводское значение (ATPP 0E OFF). Вступает в силу после перезапуска адаптера.
+    func setAdapterSleep(allowed: Bool) {
+        guard link.isReady, !isConfiguringWake, case .elm2? = wakeReport?.chip else { return }
+        isConfiguringWake = true
+        let commands = allowed ? ["ATPP 0E OFF", "ATPPS"] : ["ATPP 0E SV 7A", "ATPP 0E ON", "ATPPS"]
+        link.sendSequence(commands, timeout: 3) { [weak self] responses in
+            guard let self else { return }
+            var report = self.wakeReport ?? WakeReport()
+            report.lines = zip(commands.dropLast(), responses).map { command, response in
+                let text = (response.map(OBDMath.clean) ?? "").replacingOccurrences(of: "\n", with: " ")
+                return "\(command) → \(text.isEmpty ? "нет ответа" : text)"
+            }
+            let refused = responses.dropLast().contains { ($0 ?? "").contains("?") || $0 == nil }
+            let state = Self.sleepsAllowed(responses.last.flatMap { $0 } ?? "")
+            self.adapterSleeps = state
+            if refused || state != allowed {
+                report.lines.append("Адаптер не принял настройку — его прошивка, видимо, управляет сном сама.")
+            } else {
+                report.lines.append(allowed
+                    ? "Готово: адаптер снова может засыпать. Выключите и включите зажигание."
+                    : "Готово: сон запрещён. Выключите и включите зажигание, чтобы настройка вступила в силу.")
+            }
+            self.wakeReport = report
+            self.isConfiguringWake = false
+        }
+    }
+
+    // MARK: - Машина едет, а адаптер молчит
+
+    /// Когда машина начала ехать без адаптера; nil — не едет или адаптер на связи.
+    private var drivingSince: Date?
+    private var lastNoAdapterWarning = Date.distantPast
+    /// Обычный GPS включён только ради этой проверки.
+    private var watchingDrive = false
+
+    /// Значительные перемещения будят приложение в фоне даже без адаптера: так видно, что машина поехала.
+    private func startDriveWatch() {
+        guard CarPrefs.flag(CarPrefs.warnNoAdapter), locationManager.authorizationStatus == .authorizedAlways,
+              CLLocationManager.significantLocationChangeMonitoringAvailable() else { return }
+        locationManager.startMonitoringSignificantLocationChanges()
+    }
+
+    private func checkDrivingWithoutAdapter(_ location: CLLocation) {
+        guard CarPrefs.isEnabled, CarPrefs.flag(CarPrefs.warnNoAdapter), OBDLink.savedAdapterID != nil else { return }
+        let speed = location.speed >= 0 ? location.speed * 3.6 : 0
+        if link.isReady || speed < 15 {
+            // Адаптер на связи или машина стоит: проверка не нужна.
+            if link.isReady { drivingSince = nil }
+            if link.isReady, watchingDrive { finishDriveWatch() }
+            return
+        }
+        guard let since = drivingSince else {
+            drivingSince = Date()
+            // Значительное перемещение даёт одну точку — включаем обычный GPS, чтобы досмотреть.
+            if draft == nil, monitorCount == 0, !watchingDrive {
+                watchingDrive = true
+                startLocation()
+            }
+            return
+        }
+        // Две минуты езды без адаптера: если бы он проснулся, телефон уже подключился бы.
+        guard Date().timeIntervalSince(since) > 120, Date().timeIntervalSince(lastNoAdapterWarning) > 3600 else { return }
+        lastNoAdapterWarning = Date()
+        let content = UNMutableNotificationContent()
+        content.title = "Адаптер не проснулся"
+        content.body = "Машина едет уже пару минут, а сканер OBD2 не на связи — поездка пишется только по GPS. Нажмите кнопку на адаптере или проверьте, что он в разъёме."
+        content.sound = .default
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "car.noAdapter", content: content, trigger: nil))
+        status = "Машина едет, адаптер не на связи"
+        finishDriveWatch()
+    }
+
+    private func finishDriveWatch() {
+        guard watchingDrive else { return }
+        watchingDrive = false
+        if draft == nil, monitorCount == 0 { stopLocation() }
     }
 
     /// Чип STN: засыпать после остановки двигателя, просыпаться при пуске.
@@ -948,6 +1047,7 @@ final class CarTripService: NSObject, ObservableObject, CLLocationManagerDelegat
 
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
         refreshLocationAccess()
+        startDriveWatch()
         if draft != nil || monitorCount > 0 { startLocation() }
     }
 
@@ -959,6 +1059,7 @@ final class CarTripService: NSObject, ObservableObject, CLLocationManagerDelegat
             liveCourse = latest.course >= 0 ? latest.course : nil
             if latest.horizontalAccuracy >= 0, latest.horizontalAccuracy <= 65 { liveCoordinate = latest.coordinate }
         }
+        if let latest = locations.last { checkDrivingWithoutAdapter(latest) }
         guard draft != nil else { return }
         for location in locations {
             let moving = draft?.addLocation(lat: location.coordinate.latitude, lon: location.coordinate.longitude,

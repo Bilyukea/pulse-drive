@@ -406,6 +406,21 @@ struct CarSettingsView: View {
                     Button("Настроить пробуждение при пуске двигателя") { service.configureWakeOnEngine() }
                         .disabled(!link.isReady || service.isConfiguringWake)
                 }
+                if case .elm2 = report.chip {
+                    Toggle(isOn: Binding(
+                        get: { service.adapterSleeps ?? true },
+                        set: { service.setAdapterSleep(allowed: $0) })) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Адаптер может засыпать")
+                            Text(service.adapterSleeps == false
+                                 ? "Сон запрещён: адаптер всегда на связи, но понемногу (около 1 А·ч в сутки) тянет аккумулятор."
+                                 : "Засыпает после стоянки и бережёт аккумулятор. Выключите, если не просыпается сам при пуске.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .disabled(!link.isReady || service.isConfiguringWake)
+                }
                 ForEach(Array(report.lines.enumerated()), id: \.offset) { _, line in
                     Text(line).font(.caption2.monospaced()).textSelection(.enabled)
                 }
@@ -413,7 +428,21 @@ struct CarSettingsView: View {
         } header: {
             Text("Сон и пробуждение адаптера")
         } footer: {
+            VStack(alignment: .leading, spacing: 6) {
             Text("Делать при включённом зажигании. Пуск двигателя поднимает напряжение бортсети примерно с 12,5 до 13,5–14,4 В — по этому скачку адаптер может просыпаться сам, без кнопки.")
+            }
+        }
+        Section {
+            Toggle(isOn: Binding(
+                get: { CarPrefs.flag(CarPrefs.warnNoAdapter) },
+                set: {
+                    UserDefaults.standard.set($0, forKey: CarPrefs.warnNoAdapter)
+                    service.activate()
+                })) {
+                Text("Предупреждать, если адаптер не проснулся")
+            }
+        } footer: {
+            Text("Если телефон видит, что машина едет быстрее 15 км/ч уже пару минут, а адаптер так и не подключился, придёт уведомление. Нужен доступ к геопозиции «Всегда».")
         }
     }
 
