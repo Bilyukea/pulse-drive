@@ -5,10 +5,14 @@ options:
     iOS: "17.0"
   createIntermediateGroups: true
   developmentLanguage: ru
+packages:
+  GoogleNavigation:
+    url: https://github.com/googlemaps/ios-navigation-sdk
+    exactVersion: 11.4.0
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "1.0.0"
+    MARKETING_VERSION: "1.1.0"
     CURRENT_PROJECT_VERSION: "1"
     CODE_SIGN_STYLE: Automatic
     DEVELOPMENT_TEAM: 58LW6TK43C
@@ -33,6 +37,9 @@ targets:
         UIBackgroundModes:
           - bluetooth-central
           - location
+          - audio
+        # Ключ Google подставляется при сборке из секретов Codemagic (группа google).
+        GMSApiKey: $(GOOGLE_MAPS_API_KEY)
         NSBluetoothAlwaysUsageDescription: Bluetooth нужен, чтобы получать данные поездки с адаптера OBD2 в машине.
         NSLocationWhenInUseUsageDescription: Геопозиция нужна, чтобы записывать маршрут поездки, искать места рядом и запоминать, где оставлена машина.
         NSLocationAlwaysAndWhenInUseUsageDescription: Доступ «Всегда» нужен, чтобы маршрут поездки записывался сам, когда приложение закрыто.
@@ -43,4 +50,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: pl.bilyukea.pulsedrive
         TARGETED_DEVICE_FAMILY: "1"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    dependencies:
+      - package: GoogleNavigation
+        product: GoogleNavigation
     scheme: {}

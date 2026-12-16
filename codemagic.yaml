@@ -42,6 +42,8 @@ workflows:
       ios_signing:
         distribution_type: app_store
         bundle_identifier: pl.bilyukea.pulsedrive
+      groups:
+        - google
       vars:
         BUNDLE_ID: pl.bilyukea.pulsedrive
     scripts:

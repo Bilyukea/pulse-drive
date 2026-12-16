@@ -11,6 +11,7 @@ enum MainStore {
 @MainActor
 struct PulseDriveApp: App {
     init() {
+        GoogleNav.configure()
         // Журнал пробегов: ждём адаптер OBD2 в фоне (если он сопряжён и журнал включён).
         CarTripService.shared.activate()
     }

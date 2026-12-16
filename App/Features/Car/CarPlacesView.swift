@@ -14,6 +14,7 @@ struct CarPlacesView: View {
     @State private var found: FoundPlace?
     @State private var editing: SavedPlace?
     @State private var resolving = false
+    @State private var navTarget: NavTarget?
 
     /// Найденное место, ещё не сохранённое.
     struct FoundPlace: Identifiable {
@@ -55,12 +56,15 @@ struct CarPlacesView: View {
         .onDisappear { service.stopMonitoring() }
         .onChange(of: service.liveCoordinate?.latitude) { _, _ in search.focus(on: service.liveCoordinate) }
         .sheet(item: $found) { place in
-            FoundPlaceSheet(place: place) { name, category in
+            FoundPlaceSheet(place: place, navigate: { navigate(name: place.name, lat: place.lat, lon: place.lon) }) { name, category in
                 let saved = SavedPlace(name: name, address: place.address, lat: place.lat, lon: place.lon, category: category)
                 context.insert(saved)
                 try? context.save()
             }
             .presentationDetents([.medium, .large])
+        }
+        .fullScreenCover(item: $navTarget) { target in
+            CarNavigationView(target: target)
         }
         .sheet(item: $editing) { place in
             EditPlaceSheet(place: place)
@@ -197,16 +201,31 @@ struct CarPlacesView: View {
         } header: {
             Text("Мои места")
         } footer: {
-            Text(RouteLauncher.hasGoogleMaps
-                 ? "Маршрут откроется в Google Maps: там видны ограничение скорости на участке и ваша скорость. Поездка при этом пишется в журнал в фоне."
-                 : "Google Maps не установлен — маршрут откроется в Картах Apple.")
+            Text(GoogleNav.isAvailable
+                 ? "Маршрут открывается во встроенном навигаторе Google: ограничение скорости на участке, ваша скорость, голосовые подсказки. Поездка пишется в журнал. Предел — \(GoogleNav.dailyLimit) маршрутов в день, сегодня построено \(GoogleNav.routesToday)."
+                 : (RouteLauncher.hasGoogleMaps
+                    ? "Маршрут откроется в Google Maps. Поездка при этом пишется в журнал в фоне."
+                    : "Google Maps не установлен — маршрут откроется в Картах Apple."))
+        }
+    }
+
+    /// Маршрут: встроенный навигатор Google, если ключ есть, иначе внешнее приложение.
+    private func navigate(name: String, lat: Double, lon: Double) {
+        if GoogleNav.isAvailable {
+            found = nil
+            // Даём закрыться карточке места, затем открываем навигатор.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                navTarget = NavTarget(name: name, lat: lat, lon: lon)
+            }
+        } else {
+            RouteLauncher.open(lat: lat, lon: lon, name: name)
         }
     }
 
     private func placeRow(_ place: SavedPlace) -> some View {
         Button {
             place.lastUsed = Date()
-            RouteLauncher.open(lat: place.lat, lon: place.lon, name: place.name)
+            navigate(name: place.name, lat: place.lat, lon: place.lon)
         } label: {
             HStack(spacing: 12) {
                 Image(systemName: place.icon)
@@ -234,6 +253,7 @@ struct CarPlacesView: View {
 /// Карточка найденного места: маршрут или сохранить.
 private struct FoundPlaceSheet: View {
     let place: CarPlacesView.FoundPlace
+    let navigate: () -> Void
     let save: (String, String) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
@@ -253,9 +273,16 @@ private struct FoundPlaceSheet: View {
                     .listRowInsets(EdgeInsets())
                     if !place.address.isEmpty { Text(place.address).font(.subheadline) }
                     Button {
-                        RouteLauncher.open(lat: place.lat, lon: place.lon, name: place.name)
+                        navigate()
                     } label: {
                         Label("Маршрут", systemImage: "arrow.triangle.turn.up.right.circle.fill")
+                    }
+                    if GoogleNav.isAvailable {
+                        Button {
+                            RouteLauncher.open(lat: place.lat, lon: place.lon, name: place.name)
+                        } label: {
+                            Label("Открыть в Google Maps", systemImage: "arrow.up.forward.app")
+                        }
                     }
                 }
                 Section("Сохранить в мои места") {
