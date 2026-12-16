@@ -717,6 +717,7 @@ struct CarNavigationView: View {
         .sheet(isPresented: $searchShown) {
             RouteSearchSheet(
                 query: searchText, near: service.liveCoordinate, routePath: model.routePath,
+                destination: CLLocationCoordinate2D(latitude: model.target.lat, longitude: model.target.lon),
                 onResults: { model.showSearchResults($0) },
                 onStop: { model.addStop(NavTarget(name: $0.name, lat: $0.lat, lon: $0.lon)) },
                 onDestination: { model.reroute(to: NavTarget(name: $0.name, lat: $0.lat, lon: $0.lon)) })

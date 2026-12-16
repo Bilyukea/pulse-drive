@@ -18,6 +18,10 @@ struct RouteSearchResult: Identifiable, Equatable {
     var fromCar: Double
     /// От линии маршрута по прямой, м; nil — маршрут неизвестен.
     var offRoute: Double?
+    /// Крюк по дорогам: на сколько дольше и длиннее путь до конечного пункта с этим заездом.
+    /// nil — ещё считается или посчитать не удалось.
+    var detourSeconds: Double?
+    var detourMeters: Double?
 }
 
 /// Поиск по карте во время навигации: несколько вариантов на выбор, как в Google Maps.
@@ -26,6 +30,8 @@ struct RouteSearchSheet: View {
     @State var query: String
     let near: CLLocationCoordinate2D?
     let routePath: [CLLocationCoordinate2D]
+    /// Конечный пункт маршрута — крюк считается как «машина → место → конечный пункт» минус прямой путь.
+    let destination: CLLocationCoordinate2D
     /// Найденные варианты — чтобы показать их метками на карте.
     let onResults: ([RouteSearchResult]) -> Void
     let onStop: (RouteSearchResult) -> Void
@@ -116,11 +122,13 @@ struct RouteSearchSheet: View {
         func text(_ meters: Double) -> String {
             meters >= 1000 ? "\((meters / 1000).short) км" : "\(max(50, Int(meters / 50) * 50)) м"
         }
-        var line = "\(text(result.fromCar)) от вас"
-        if let off = result.offRoute {
-            line += off < 150 ? " · на маршруте" : " · \(text(off)) от маршрута"
+        // Крюк по дорогам — главное: 300 м по прямой от магистрали могут стоить 15 км через развязку.
+        if let seconds = result.detourSeconds, let meters = result.detourMeters {
+            let minutes = Int((seconds / 60).rounded())
+            if minutes < 1, meters < 300 { return "По пути, без крюка" }
+            return "Крюк +\(max(1, minutes)) мин · +\(text(max(0, meters)))"
         }
-        return line
+        return "\(text(result.fromCar)) по прямой · считаю крюк…"
     }
 
     @MainActor
@@ -154,8 +162,57 @@ struct RouteSearchSheet: View {
         }
         // Сначала то, что ближе к маршруту и к машине.
         .sorted { ($0.offRoute ?? 0) + $0.fromCar * 0.3 < ($1.offRoute ?? 0) + $1.fromCar * 0.3 }
-        results = Array(found.prefix(10))
+        results = Array(found.prefix(8))
         searched = true
+        onResults(results)
+        await measureDetours(for: text)
+    }
+
+    /// Время и расстояние по дорогам между двумя точками (Apple Карты).
+    private static func drive(_ from: CLLocationCoordinate2D, _ to: CLLocationCoordinate2D) async -> (seconds: Double, meters: Double)? {
+        let request = MKDirections.Request()
+        request.source = MKMapItem(placemark: MKPlacemark(coordinate: from))
+        request.destination = MKMapItem(placemark: MKPlacemark(coordinate: to))
+        request.transportType = .automobile
+        guard let eta = try? await MKDirections(request: request).calculateETA() else { return nil }
+        return (eta.expectedTravelTime, eta.distance)
+    }
+
+    /// Крюк для каждого варианта: (машина → место → конечный пункт) минус (машина → конечный пункт), по дорогам.
+    @MainActor
+    private func measureDetours(for text: String) async {
+        guard let near, !results.isEmpty else { return }
+        let candidates = results
+        let destination = destination
+        guard let direct = await Self.drive(near, destination) else { return }
+        let detours = await withTaskGroup(of: (UUID, Double, Double)?.self) { group in
+            for candidate in candidates {
+                group.addTask {
+                    let place = CLLocationCoordinate2D(latitude: candidate.lat, longitude: candidate.lon)
+                    async let first = Self.drive(near, place)
+                    async let second = Self.drive(place, destination)
+                    guard let a = await first, let b = await second else { return nil }
+                    return (candidate.id, a.seconds + b.seconds - direct.seconds, a.meters + b.meters - direct.meters)
+                }
+            }
+            var found: [UUID: (Double, Double)] = [:]
+            for await item in group {
+                if let item { found[item.0] = (item.1, item.2) }
+            }
+            return found
+        }
+        // Пока считали, запрос могли сменить.
+        guard !Task.isCancelled, query.trimmingCharacters(in: .whitespaces) == text else { return }
+        var updated = results
+        for index in updated.indices {
+            if let detour = detours[updated[index].id] {
+                updated[index].detourSeconds = max(0, detour.0)
+                updated[index].detourMeters = max(0, detour.1)
+            }
+        }
+        // Сверху — с наименьшим крюком по времени; без оценки — в конце.
+        updated.sort { ($0.detourSeconds ?? .infinity) < ($1.detourSeconds ?? .infinity) }
+        results = updated
         onResults(results)
     }
 
