@@ -26,6 +26,7 @@ struct PulseDriveApp: App {
 
 struct RootView: View {
     @Environment(\.scenePhase) private var scenePhase
+    @ObservedObject private var router = AppRouter.shared
 
     var body: some View {
         TabView {
@@ -39,6 +40,10 @@ struct RootView: View {
                 .tabItem { Label("Машина", systemImage: "car") }
         }
         .tint(.red)
+        // Навигатор открывается поверх любой вкладки: из «Мест» и по команде Siri.
+        .fullScreenCover(item: $router.navTarget) { target in
+            CarNavigationView(target: target)
+        }
         .onChange(of: scenePhase, initial: true) { _, phase in
             if phase == .active { CarTripService.shared.wake() }
         }

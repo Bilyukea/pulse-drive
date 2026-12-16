@@ -1,0 +1,168 @@
+import Foundation
+import Speech
+import AVFoundation
+import MapKit
+import SwiftData
+
+/// Общий маршрутизатор приложения: навигатор открывается поверх любого экрана — из «Мест» и из Siri.
+final class AppRouter: ObservableObject {
+    static let shared = AppRouter()
+    @Published var navTarget: NavTarget?
+
+    /// Открыть навигатор к точке (или внешний навигатор, если ключа Google нет).
+    func navigate(name: String, lat: Double, lon: Double) {
+        if GoogleNav.isAvailable {
+            navTarget = NavTarget(name: name, lat: lat, lon: lon)
+        } else {
+            RouteLauncher.open(lat: lat, lon: lon, name: name)
+        }
+    }
+}
+
+/// Распознавание голоса: одна фраза — пункт назначения.
+final class VoiceSearch: NSObject, ObservableObject {
+    @Published private(set) var isListening = false
+    @Published private(set) var transcript = ""
+    @Published private(set) var problem: String?
+
+    private let engine = AVAudioEngine()
+    private var request: SFSpeechAudioBufferRecognitionRequest?
+    private var task: SFSpeechRecognitionTask?
+    private var silenceTimer: Timer?
+    private var onFinish: ((String) -> Void)?
+
+    /// Язык распознавания: русский, если поддерживается, иначе язык телефона.
+    private let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "ru-RU")) ?? SFSpeechRecognizer()
+
+    /// Слушать фразу; `done` получает распознанный текст после паузы в речи.
+    func start(done: @escaping (String) -> Void) {
+        guard !isListening else { return }
+        onFinish = done
+        problem = nil
+        transcript = ""
+        SFSpeechRecognizer.requestAuthorization { status in
+            DispatchQueue.main.async {
+                guard status == .authorized else {
+                    self.problem = "Нет доступа к распознаванию речи: Настройки → Pulse Drive"
+                    return
+                }
+                AVAudioApplication.requestRecordPermission { granted in
+                    DispatchQueue.main.async {
+                        guard granted else {
+                            self.problem = "Нет доступа к микрофону: Настройки → Pulse Drive"
+                            return
+                        }
+                        self.begin()
+                    }
+                }
+            }
+        }
+    }
+
+    private func begin() {
+        guard let recognizer, recognizer.isAvailable else {
+            problem = "Распознавание речи сейчас недоступно"
+            return
+        }
+        let session = AVAudioSession.sharedInstance()
+        do {
+            try session.setCategory(.playAndRecord, mode: .measurement, options: [.duckOthers, .defaultToSpeaker, .allowBluetooth])
+            try session.setActive(true, options: .notifyOthersOnDeactivation)
+        } catch {
+            problem = "Микрофон занят"
+            return
+        }
+        let request = SFSpeechAudioBufferRecognitionRequest()
+        request.shouldReportPartialResults = true
+        self.request = request
+        let input = engine.inputNode
+        let format = input.outputFormat(forBus: 0)
+        input.removeTap(onBus: 0)
+        input.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
+            request.append(buffer)
+        }
+        engine.prepare()
+        do {
+            try engine.start()
+        } catch {
+            problem = "Не удалось включить микрофон"
+            return
+        }
+        isListening = true
+        task = recognizer.recognitionTask(with: request) { [weak self] result, error in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if let result {
+                    self.transcript = result.bestTranscription.formattedString
+                    self.restartSilenceTimer()
+                    if result.isFinal { self.finish() }
+                } else if error != nil {
+                    self.finish()
+                }
+            }
+        }
+        restartSilenceTimer(after: 6)
+    }
+
+    /// Пауза в речи 1,5 с — фраза закончена.
+    private func restartSilenceTimer(after seconds: TimeInterval = 1.5) {
+        silenceTimer?.invalidate()
+        silenceTimer = Timer.scheduledTimer(withTimeInterval: seconds, repeats: false) { [weak self] _ in
+            self?.finish()
+        }
+    }
+
+    func stop() { finish() }
+
+    private func finish() {
+        guard isListening else { return }
+        isListening = false
+        silenceTimer?.invalidate()
+        engine.stop()
+        engine.inputNode.removeTap(onBus: 0)
+        request?.endAudio()
+        task?.cancel()
+        request = nil
+        task = nil
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        let text = transcript.trimmingCharacters(in: .whitespaces)
+        let callback = onFinish
+        onFinish = nil
+        if !text.isEmpty { callback?(text) }
+    }
+}
+
+/// Поиск места по фразе: сначала свои места («домой», «на работу», по названию), затем карты рядом.
+enum PlaceResolver {
+    struct Found {
+        var name: String
+        var lat: Double
+        var lon: Double
+    }
+
+    @MainActor
+    static func resolve(_ phrase: String, near: CLLocationCoordinate2D?) async -> Found? {
+        let text = phrase.lowercased()
+            .replacingOccurrences(of: "поехали ", with: "")
+            .replacingOccurrences(of: "едем ", with: "")
+            .trimmingCharacters(in: .whitespaces)
+        let context = MainStore.shared.container.mainContext
+        let places = (try? context.fetch(FetchDescriptor<SavedPlace>())) ?? []
+        let category: String? = ["домой", "дом", "home"].contains(where: text.contains) ? "home"
+            : (["на работу", "работа", "работу"].contains(where: text.contains) ? "work" : nil)
+        if let category, let place = places.first(where: { $0.category == category }) {
+            return Found(name: place.name, lat: place.lat, lon: place.lon)
+        }
+        if let place = places.first(where: { text.contains($0.name.lowercased()) || $0.name.lowercased().contains(text) }) {
+            return Found(name: place.name, lat: place.lat, lon: place.lon)
+        }
+        let request = MKLocalSearch.Request()
+        request.naturalLanguageQuery = phrase
+        if let near {
+            request.region = MKCoordinateRegion(center: near, latitudinalMeters: 50_000, longitudinalMeters: 50_000)
+        }
+        guard let item = try? await MKLocalSearch(request: request).start().mapItems.first else { return nil }
+        let coordinate = item.placemark.coordinate
+        return Found(name: item.name ?? phrase, lat: coordinate.latitude, lon: coordinate.longitude)
+    }
+}

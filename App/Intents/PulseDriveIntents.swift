@@ -38,6 +38,43 @@ struct SaveParkingIntent: AppIntent {
     }
 }
 
+/// «Привет, Siri, едем домой в Pulse Drive» — навигатор до места с категорией «Дом».
+struct GoHomeIntent: AppIntent {
+    static let title: LocalizedStringResource = "Едем домой"
+    static let description = IntentDescription("Строит маршрут домой (сохранённое место с категорией «Дом»).")
+    static let openAppWhenRun = true
+
+    @MainActor
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        guard let found = await PlaceResolver.resolve("домой", near: CarTripService.shared.liveCoordinate) else {
+            return .result(dialog: "Дом не сохранён: добавьте место с категорией «Дом» в Pulse Drive.")
+        }
+        AppRouter.shared.navigate(name: found.name, lat: found.lat, lon: found.lon)
+        return .result(dialog: "Едем: \(found.name)")
+    }
+}
+
+/// «Привет, Siri, проложи маршрут в Pulse Drive» — Siri спросит, куда.
+struct NavigateIntent: AppIntent {
+    static let title: LocalizedStringResource = "Проложить маршрут"
+    static let description = IntentDescription("Ищет место среди сохранённых и на карте и открывает навигатор.")
+    static let openAppWhenRun = true
+
+    @Parameter(title: "Куда", requestValueDialog: "Куда едем?")
+    var destination: String
+
+    @MainActor
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        CarTripService.shared.startMonitoring()
+        defer { CarTripService.shared.stopMonitoring() }
+        guard let found = await PlaceResolver.resolve(destination, near: CarTripService.shared.liveCoordinate) else {
+            return .result(dialog: "Не нашла «\(destination)».")
+        }
+        AppRouter.shared.navigate(name: found.name, lat: found.lat, lon: found.lon)
+        return .result(dialog: "Едем: \(found.name)")
+    }
+}
+
 struct PulseDriveShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
         AppShortcut(
@@ -45,6 +82,16 @@ struct PulseDriveShortcuts: AppShortcutsProvider {
             phrases: ["Начни поездку в \(.applicationName)", "Запиши поездку в \(.applicationName)"],
             shortTitle: "Поездка",
             systemImageName: "car.fill")
+        AppShortcut(
+            intent: GoHomeIntent(),
+            phrases: ["Едем домой в \(.applicationName)", "Домой в \(.applicationName)"],
+            shortTitle: "Домой",
+            systemImageName: "house.fill")
+        AppShortcut(
+            intent: NavigateIntent(),
+            phrases: ["Проложи маршрут в \(.applicationName)", "Навигация в \(.applicationName)"],
+            shortTitle: "Маршрут",
+            systemImageName: "arrow.triangle.turn.up.right.circle.fill")
         AppShortcut(
             intent: SaveParkingIntent(),
             phrases: ["Запомни парковку в \(.applicationName)"],

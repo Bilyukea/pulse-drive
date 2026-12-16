@@ -12,7 +12,7 @@ packages:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "1.1.0"
+    MARKETING_VERSION: "1.2.0"
     CURRENT_PROJECT_VERSION: "1"
     CODE_SIGN_STYLE: Automatic
     DEVELOPMENT_TEAM: 58LW6TK43C
@@ -43,6 +43,8 @@ targets:
         NSBluetoothAlwaysUsageDescription: Bluetooth нужен, чтобы получать данные поездки с адаптера OBD2 в машине.
         NSLocationWhenInUseUsageDescription: Геопозиция нужна, чтобы записывать маршрут поездки, искать места рядом и запоминать, где оставлена машина.
         NSLocationAlwaysAndWhenInUseUsageDescription: Доступ «Всегда» нужен, чтобы маршрут поездки записывался сам, когда приложение закрыто.
+        NSMicrophoneUsageDescription: Микрофон нужен для голосового поиска места и маршрута.
+        NSSpeechRecognitionUsageDescription: Распознавание речи превращает сказанное место назначения в поиск.
         LSApplicationQueriesSchemes:
           - comgooglemaps
     settings:

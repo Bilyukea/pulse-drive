@@ -14,7 +14,7 @@ struct CarPlacesView: View {
     @State private var found: FoundPlace?
     @State private var editing: SavedPlace?
     @State private var resolving = false
-    @State private var navTarget: NavTarget?
+    @StateObject private var voice = VoiceSearch()
 
     /// Найденное место, ещё не сохранённое.
     struct FoundPlace: Identifiable {
@@ -46,6 +46,22 @@ struct CarPlacesView: View {
         }
         .navigationTitle("Места")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    if voice.isListening {
+                        voice.stop()
+                    } else {
+                        // Фраза голосом попадает в поиск — дальше подсказки как при вводе.
+                        voice.start { phrase in search.query = phrase }
+                    }
+                } label: {
+                    Image(systemName: voice.isListening ? "waveform" : "mic.fill")
+                        .foregroundStyle(voice.isListening ? Color.red : Color.accentColor)
+                }
+                .accessibilityLabel("Голосовой поиск")
+            }
+        }
         .searchable(text: $search.query, placement: .navigationBarDrawer(displayMode: .always),
                     prompt: "Адрес или место")
         .autocorrectionDisabled()
@@ -62,9 +78,6 @@ struct CarPlacesView: View {
                 try? context.save()
             }
             .presentationDetents([.medium, .large])
-        }
-        .fullScreenCover(item: $navTarget) { target in
-            CarNavigationView(target: target)
         }
         .sheet(item: $editing) { place in
             EditPlaceSheet(place: place)
@@ -215,7 +228,7 @@ struct CarPlacesView: View {
             found = nil
             // Даём закрыться карточке места, затем открываем навигатор.
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
-                navTarget = NavTarget(name: name, lat: lat, lon: lon)
+                AppRouter.shared.navigate(name: name, lat: lat, lon: lon)
             }
         } else {
             RouteLauncher.open(lat: lat, lon: lon, name: name)
