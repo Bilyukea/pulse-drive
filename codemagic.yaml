@@ -1,0 +1,70 @@
+# Сборки запускаются только вручную (Start new build), чтобы не тратить минуты.
+definitions:
+  generate: &generate
+    name: Генерация проекта
+    script: |
+      brew install xcodegen
+      xcodegen generate
+
+workflows:
+  check:
+    name: Проверка (компиляция, без установки)
+    instance_type: mac_mini_m2
+    max_build_duration: 20
+    environment:
+      xcode: latest
+    scripts:
+      - *generate
+      - name: Компиляция iPhone (симулятор)
+        script: |
+          set -o pipefail
+          xcodebuild build \
+            -project PulseDrive.xcodeproj \
+            -scheme PulseDrive \
+            -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' \
+            CODE_SIGNING_ALLOWED=NO \
+            2>&1 | tee build.log | grep -E "error:|BUILD (SUCCEEDED|FAILED)" || true
+          grep -q "BUILD SUCCEEDED" build.log
+    artifacts:
+      - build.log
+
+  testflight:
+    name: TestFlight
+    instance_type: mac_mini_m2
+    max_build_duration: 45
+    integrations:
+      app_store_connect: silownia_asc
+    environment:
+      xcode: latest
+      # Сертификат и все профили pl.bilyukea.pulsedrive подбираются автоматически
+      # из Code signing identities в Codemagic — по Bundle ID, без ручных ссылок.
+      ios_signing:
+        distribution_type: app_store
+        bundle_identifier: pl.bilyukea.pulsedrive
+      vars:
+        BUNDLE_ID: pl.bilyukea.pulsedrive
+    scripts:
+      - name: Номер сборки
+        script: |
+          APP_ID=$(app-store-connect apps list --bundle-id-identifier "$BUNDLE_ID" --strict-match-identifier --json \
+            | python3 -c "import sys,json; print(json.load(sys.stdin)[0]['id'])")
+          LAST=$(app-store-connect get-latest-testflight-build-number "$APP_ID" 2>/dev/null || echo 0)
+          NEXT=$(( ${LAST:-0} + 1 ))
+          echo "Приложение $APP_ID, номер сборки: $NEXT"
+          sed -i '' "s/CURRENT_PROJECT_VERSION: \".*\"/CURRENT_PROJECT_VERSION: \"$NEXT\"/" project.yml
+      - *generate
+      - name: Профили подписи
+        script: |
+          xcode-project use-profiles
+      - name: Сборка IPA
+        script: |
+          xcode-project build-ipa --project PulseDrive.xcodeproj --scheme PulseDrive
+    artifacts:
+      - build/ios/ipa/*.ipa
+      - /tmp/xcodebuild_logs/*.log
+    publishing:
+      # Загрузки достаточно: внутренней группе «Me» сборка раздаётся автоматически.
+      # submit_to_testflight нужен только для внешних тестировщиков (проверка Apple).
+      app_store_connect:
+        auth: integration

@@ -1,0 +1,45 @@
+import SwiftUI
+import SwiftData
+
+/// Одна база на всё приложение.
+@MainActor
+enum MainStore {
+    static let shared = Store.make()
+}
+
+@main
+@MainActor
+struct PulseDriveApp: App {
+    init() {
+        // Журнал пробегов: ждём адаптер OBD2 в фоне (если он сопряжён и журнал включён).
+        CarTripService.shared.activate()
+    }
+
+    var body: some Scene {
+        WindowGroup {
+            RootView()
+        }
+        .modelContainer(MainStore.shared.container)
+    }
+}
+
+struct RootView: View {
+    @Environment(\.scenePhase) private var scenePhase
+
+    var body: some View {
+        TabView {
+            NavigationStack { CarMonitorView() }
+                .tabItem { Label("Приборы", systemImage: "gauge.with.dots.needle.67percent") }
+            NavigationStack { CarJournalView() }
+                .tabItem { Label("Журнал", systemImage: "list.bullet.rectangle") }
+            NavigationStack { CarPlacesView() }
+                .tabItem { Label("Места", systemImage: "mappin.and.ellipse") }
+            NavigationStack { CarSettingsView() }
+                .tabItem { Label("Машина", systemImage: "car") }
+        }
+        .tint(.red)
+        .onChange(of: scenePhase, initial: true) { _, phase in
+            if phase == .active { CarTripService.shared.wake() }
+        }
+    }
+}
