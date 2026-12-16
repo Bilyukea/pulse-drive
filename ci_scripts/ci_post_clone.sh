@@ -21,4 +21,4 @@ brew install xcodegen
 xcodegen generate
 
 # Xcode Cloud не скачивает пакеты сам: нужен Package.resolved рядом с проектом.
-xcodebuild -resolvePackageDependencies -project PulseDrive.xcodeproj -scheme PulseDrive
+xcodebuild -resolvePackageDependencies -workspace PulseDrive.xcworkspace -scheme PulseDrive
