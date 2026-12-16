@@ -29,6 +29,25 @@ struct RootView: View {
     @ObservedObject private var router = AppRouter.shared
 
     var body: some View {
+        ZStack {
+            tabs
+            // Навигатор поверх вкладок. Свёрнутый — остаётся жив (маршрут и голос продолжаются),
+            // просто не виден; сверху вкладок — плашка, чтобы развернуть.
+            if let target = router.navTarget {
+                CarNavigationView(target: target)
+                    .id(target.id)
+                    .opacity(router.navMinimized ? 0 : 1)
+                    .allowsHitTesting(!router.navMinimized)
+                    .accessibilityHidden(router.navMinimized)
+                    .transition(.move(edge: .bottom))
+            }
+        }
+        .animation(.easeInOut(duration: 0.25), value: router.navMinimized)
+        .animation(.easeInOut(duration: 0.25), value: router.navTarget?.id)
+        .onAppear { DispatchQueue.main.async { KeyboardDismiss.install() } }
+    }
+
+    private var tabs: some View {
         TabView {
             NavigationStack { CarMonitorView() }
                 .tabItem { Label("Приборы", systemImage: "gauge.with.dots.needle.67percent") }
@@ -40,9 +59,9 @@ struct RootView: View {
                 .tabItem { Label("Машина", systemImage: "car") }
         }
         .tint(.red)
-        // Навигатор открывается поверх любой вкладки: из «Мест» и по команде Siri.
-        .fullScreenCover(item: $router.navTarget) { target in
-            CarNavigationView(target: target)
+        .scrollDismissesKeyboard(.interactively)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if router.navTarget != nil, router.navMinimized { NavMiniBar() }
         }
         // Ответы голосового помощника видны на любой вкладке.
         .overlay(alignment: .top) {
@@ -53,5 +72,42 @@ struct RootView: View {
         .onChange(of: scenePhase, initial: true) { _, phase in
             if phase == .active { CarTripService.shared.wake() }
         }
+    }
+}
+
+/// Плашка свёрнутого навигатора над вкладками: куда едем, прибытие; касание разворачивает.
+struct NavMiniBar: View {
+    @ObservedObject private var router = AppRouter.shared
+
+    var body: some View {
+        Button {
+            router.navMinimized = false
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "location.north.line.fill")
+                    .font(.headline)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(router.navTarget?.name ?? "Навигация")
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                    if !router.navStatus.isEmpty {
+                        Text(router.navStatus)
+                            .font(.caption.monospacedDigit())
+                            .opacity(0.9)
+                    }
+                }
+                Spacer(minLength: 0)
+                Text("Развернуть")
+                    .font(.subheadline.weight(.semibold))
+                Image(systemName: "chevron.up")
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity)
+            .background(Color(red: 0.0, green: 0.42, blue: 0.95))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Вернуться в навигатор")
     }
 }

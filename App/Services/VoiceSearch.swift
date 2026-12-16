@@ -14,6 +14,10 @@ final class AppRouter: ObservableObject {
     @Published var videoRequest: VideoRequest?
     /// Голосовая просьба найти место по пути — навигатор показывает варианты на выбор.
     @Published var searchRequest: SearchRequest?
+    /// Навигатор свёрнут: маршрут идёт, а на экране вкладки приложения.
+    @Published var navMinimized = false
+    /// «15:34 · 9 мин · 3,5 км» — для плашки свёрнутого навигатора.
+    @Published var navStatus = ""
 
     /// Открыть навигатор к точке (или внешний навигатор, если ключа Google нет).
     func navigate(name: String, lat: Double, lon: Double) {
@@ -22,8 +26,10 @@ final class AppRouter: ObservableObject {
             if navTarget != nil {
                 rerouteTarget = target
             } else {
+                navStatus = ""
                 navTarget = target
             }
+            navMinimized = false
         } else {
             RouteLauncher.open(lat: lat, lon: lon, name: name)
         }

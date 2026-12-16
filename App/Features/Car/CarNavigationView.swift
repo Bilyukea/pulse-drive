@@ -616,7 +616,6 @@ struct CarNavigationView: View {
     @ObservedObject private var voice = VoiceCommander.shared
     @ObservedObject private var router = AppRouter.shared
     @ObservedObject private var service = CarTripService.shared
-    @Environment(\.dismiss) private var dismiss
     @ObservedObject private var browser = YouTubeBrowser.shared
     @State private var showVideo = false
     /// Режим «поиск»: страница YouTube на весь экран. Иначе «просмотр»: окно только с роликом.
@@ -713,6 +712,8 @@ struct CarNavigationView: View {
             radar.start()
             revealPanel()
         }
+        .onChange(of: model.remainingSeconds) { _, _ in publishStatus() }
+        .onChange(of: model.remainingMeters) { _, _ in publishStatus() }
         .onChange(of: model.mapTaps) { _, _ in
             panelShown ? hidePanel() : revealPanel()
         }
@@ -1022,8 +1023,21 @@ struct CarNavigationView: View {
             HStack(spacing: 8) {
                 elevationSummary
                 Spacer(minLength: 0)
+                // Свернуть: маршрут и подсказки продолжаются, а на экране — вкладки приложения.
                 Button {
-                    dismiss()
+                    hidePanel()
+                    router.navMinimized = true
+                } label: {
+                    Image(systemName: "chevron.down")
+                        .font(.headline)
+                        .frame(width: 46, height: 46)
+                        .background(Color(.secondarySystemBackground), in: Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Свернуть навигатор")
+                Button {
+                    router.navMinimized = false
+                    router.navTarget = nil
                 } label: {
                     Text("Завершить")
                         .font(.headline)
@@ -1118,6 +1132,19 @@ struct CarNavigationView: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
+    }
+
+    /// Строка для плашки свёрнутого навигатора.
+    private func publishStatus() {
+        var parts: [String] = []
+        if let seconds = model.remainingSeconds {
+            parts.append(Date().addingTimeInterval(seconds).formatted(date: .omitted, time: .shortened))
+            parts.append(CarFormat.duration(seconds))
+        }
+        if let meters = model.remainingMeters {
+            parts.append(meters >= 1000 ? "\((meters / 1000).short) км" : "\(Int(meters)) м")
+        }
+        router.navStatus = parts.joined(separator: " · ")
     }
 
     private func revealPanel(seconds: Double = 10) {
