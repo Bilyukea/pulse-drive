@@ -75,8 +75,28 @@ struct NavigateIntent: AppIntent {
     }
 }
 
+/// «Привет, Siri, слушай Pulse Drive» или кнопка действия — Siri только открывает приложение,
+/// а фразу слушает и разбирает сам Pulse Drive (речь — на устройстве, смысл — Claude).
+struct VoiceCommandIntent: AppIntent {
+    static let title: LocalizedStringResource = "Голосовая команда"
+    static let description = IntentDescription("Открывает Pulse Drive и слушает команду: «поехали домой», «ближайшая заправка», «запомни парковку», «включи на ютубе …».")
+    static let openAppWhenRun = true
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        // Небольшая пауза: приложение успевает выйти на экран, а Siri — освободить микрофон.
+        VoiceCommander.shared.listen(after: 0.8)
+        return .result()
+    }
+}
+
 struct PulseDriveShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
+        AppShortcut(
+            intent: VoiceCommandIntent(),
+            phrases: ["Слушай \(.applicationName)", "Команда \(.applicationName)"],
+            shortTitle: "Команда",
+            systemImageName: "mic.fill")
         AppShortcut(
             intent: StartCarTripIntent(),
             phrases: ["Начни поездку в \(.applicationName)", "Запиши поездку в \(.applicationName)"],

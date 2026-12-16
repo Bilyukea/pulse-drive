@@ -193,19 +193,39 @@ struct GoogleNavigationMap: UIViewRepresentable {
     func updateUIView(_ uiView: GMSMapView, context: Context) {}
 }
 
-/// Окно YouTube (мобильный сайт) — только в режиме пассажира.
+/// Окно YouTube (мобильный сайт) — только в режиме пассажира. `query` — голосовой поиск видео.
 struct YouTubeWindow: UIViewRepresentable {
+    var query: String?
+
+    final class Coordinator {
+        var loadedQuery: String?
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
     func makeUIView(context: Context) -> WKWebView {
         let configuration = WKWebViewConfiguration()
         configuration.allowsInlineMediaPlayback = true
         configuration.mediaTypesRequiringUserActionForPlayback = []
         let view = WKWebView(frame: .zero, configuration: configuration)
         view.allowsBackForwardNavigationGestures = true
-        if let url = URL(string: "https://m.youtube.com") { view.load(URLRequest(url: url)) }
+        load(view, context: context)
         return view
     }
 
-    func updateUIView(_ uiView: WKWebView, context: Context) {}
+    func updateUIView(_ uiView: WKWebView, context: Context) {
+        if query != context.coordinator.loadedQuery { load(uiView, context: context) }
+    }
+
+    private func load(_ view: WKWebView, context: Context) {
+        context.coordinator.loadedQuery = query
+        var address = "https://m.youtube.com"
+        if let query, !query.isEmpty,
+           let encoded = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
+            address += "/results?search_query=\(encoded)"
+        }
+        if let url = URL(string: address) { view.load(URLRequest(url: url)) }
+    }
 }
 
 /// Экран навигатора: карта Google с ограничением скорости и спидометром, сверху — данные с адаптера.
@@ -213,13 +233,15 @@ struct YouTubeWindow: UIViewRepresentable {
 /// а знак ограничения Google в левом нижнем углу карты окно не закрывает.
 struct CarNavigationView: View {
     @StateObject private var model: NavigationModel
-    @StateObject private var voice = VoiceSearch()
+    @ObservedObject private var voice = VoiceCommander.shared
+    @ObservedObject private var router = AppRouter.shared
     @ObservedObject private var service = CarTripService.shared
     @Environment(\.dismiss) private var dismiss
     @State private var passenger = false
     @State private var askPassenger = false
     @State private var showVideo = false
-    @State private var voiceMessage: String?
+    @State private var videoQuery: String?
+    @State private var pendingQuery: String?
 
     init(target: NavTarget) {
         _model = StateObject(wrappedValue: NavigationModel(target: target))
@@ -263,9 +285,31 @@ struct CarNavigationView: View {
             service.stopMonitoring()
             UIApplication.shared.isIdleTimerDisabled = false
         }
+        // Голосом: «поехали в …» во время навигации — перестроить маршрут, не закрывая навигатор.
+        .onChange(of: router.rerouteTarget?.id) { _, _ in
+            guard let target = router.rerouteTarget else { return }
+            router.rerouteTarget = nil
+            model.reroute(to: target)
+        }
+        // Голосом: «включи на ютубе …» / «закрой видео». Режим пассажира всё равно подтверждается касанием.
+        .onChange(of: router.videoRequest?.id) { _, _ in
+            guard let request = router.videoRequest else { return }
+            router.videoRequest = nil
+            if request.close {
+                showVideo = false
+            } else if passenger {
+                videoQuery = request.query
+                showVideo = true
+            } else {
+                pendingQuery = request.query
+                askPassenger = true
+            }
+        }
         .confirmationDialog("Видео в машине", isPresented: $askPassenger, titleVisibility: .visible) {
             Button("Я пассажир, не за рулём") {
                 passenger = true
+                videoQuery = pendingQuery
+                pendingQuery = nil
                 showVideo = true
             }
             Button("Отмена", role: .cancel) {}
@@ -311,15 +355,7 @@ struct CarNavigationView: View {
         if model.phase == .arrived {
             banner("Вы приехали: \(model.target.name)", color: .green)
         }
-        if voice.isListening {
-            banner(voice.transcript.isEmpty ? "Слушаю… скажите, куда ехать" : voice.transcript, color: .blue)
-        }
-        if let problem = voice.problem {
-            banner(problem, color: .orange)
-        }
-        if let voiceMessage {
-            banner(voiceMessage, color: .orange)
-        }
+        VoiceStatusBanner()
     }
 
     private func banner(_ text: String, color: Color) -> some View {
@@ -337,7 +373,7 @@ struct CarNavigationView: View {
     private func videoPanel(width: CGFloat) -> some View {
         VStack(spacing: 0) {
             speedStrip
-            YouTubeWindow()
+            YouTubeWindow(query: videoQuery)
                 .frame(height: min(width * 0.62, 300))
         }
         .frame(width: width - 24)
@@ -383,8 +419,8 @@ struct CarNavigationView: View {
                 Spacer()
                 roundButton(voice.isListening ? "waveform" : "mic.fill",
                             tint: voice.isListening ? .red : .blue,
-                            label: "Голосовой поиск") {
-                    voice.isListening ? voice.stop() : listen()
+                            label: "Голосовая команда") {
+                    voice.toggle()
                 }
                 roundButton("play.rectangle.fill", tint: showVideo ? .red : .gray, label: "YouTube") {
                     if showVideo {
@@ -412,19 +448,6 @@ struct CarNavigationView: View {
                 .shadow(radius: 4)
         }
         .accessibilityLabel(label)
-    }
-
-    private func listen() {
-        voiceMessage = nil
-        voice.start { phrase in
-            Task { @MainActor in
-                guard let found = await PlaceResolver.resolve(phrase, near: service.liveCoordinate) else {
-                    voiceMessage = "Не нашла «\(phrase)»"
-                    return
-                }
-                model.reroute(to: NavTarget(name: found.name, lat: found.lat, lon: found.lon))
-            }
-        }
     }
 
     private func chip(_ value: String, _ unit: String) -> some View {

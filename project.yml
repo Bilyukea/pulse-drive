@@ -12,7 +12,7 @@ packages:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "1.2.0"
+    MARKETING_VERSION: "1.3.0"
     CURRENT_PROJECT_VERSION: "1"
     CODE_SIGN_STYLE: Automatic
     DEVELOPMENT_TEAM: 58LW6TK43C
@@ -40,11 +40,13 @@ targets:
           - audio
         # Ключ Google подставляется при сборке из секретов Codemagic (группа google).
         GMSApiKey: $(GOOGLE_MAPS_API_KEY)
+        # Ключ Claude для разбора голосовых команд — тоже из секретов Codemagic (группа google).
+        AnthropicApiKey: $(ANTHROPIC_API_KEY)
         NSBluetoothAlwaysUsageDescription: Bluetooth нужен, чтобы получать данные поездки с адаптера OBD2 в машине.
         NSLocationWhenInUseUsageDescription: Геопозиция нужна, чтобы записывать маршрут поездки, искать места рядом и запоминать, где оставлена машина.
         NSLocationAlwaysAndWhenInUseUsageDescription: Доступ «Всегда» нужен, чтобы маршрут поездки записывался сам, когда приложение закрыто.
         NSMicrophoneUsageDescription: Микрофон нужен для голосового поиска места и маршрута.
-        NSSpeechRecognitionUsageDescription: Распознавание речи превращает сказанное место назначения в поиск.
+        NSSpeechRecognitionUsageDescription: Распознавание речи на телефоне превращает сказанную команду — куда ехать, что включить — в действие.
         LSApplicationQueriesSchemes:
           - comgooglemaps
     settings:

@@ -44,6 +44,12 @@ struct RootView: View {
         .fullScreenCover(item: $router.navTarget) { target in
             CarNavigationView(target: target)
         }
+        // Ответы голосового помощника видны на любой вкладке.
+        .overlay(alignment: .top) {
+            VoiceStatusBanner()
+                .padding(.horizontal, 12)
+                .padding(.top, 4)
+        }
         .onChange(of: scenePhase, initial: true) { _, phase in
             if phase == .active { CarTripService.shared.wake() }
         }

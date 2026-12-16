@@ -59,6 +59,7 @@ struct CarSettingsView: View {
             parametersSection
             odometerSection
             fuelSection
+            voiceSection
             shortcutSection
             if link.isReady || service.wakeReport != nil { wakeSection }
             if link.isReady { consoleSection }
@@ -319,6 +320,24 @@ struct CarSettingsView: View {
         fuelMessage = "Реально \(real.short) л/100 км, по оценке без поправки \(estimated.short). Поправка ×\(fuelFactor.formatted(.number.precision(.fractionLength(2))))."
         refuelKm = nil
         refuelLiters = nil
+    }
+
+    // MARK: - Голос
+
+    @ViewBuilder
+    private var voiceSection: some View {
+        Section {
+            Label(ClaudeAPI.isAvailable ? "Разбор команд: Claude" : "Разбор команд: простые правила (нет ключа Claude)",
+                  systemImage: ClaudeAPI.isAvailable ? "sparkles" : "text.magnifyingglass")
+            Text("Кнопка действия: Настройки → Кнопка действия → Команда быстрых команд → Pulse Drive «Голосовая команда». Или «Привет, Siri, слушай Pulse Drive». Siri только открывает приложение — фразу слушает Pulse Drive (речь распознаётся на телефоне), а понимает её Claude.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+            Text("Примеры: «поехали домой», «ближайшая заправка Orlen», «к Ане на работу», «запомни парковку», «где машина», «включи на ютубе подкаст», «закрой видео», «стоп навигация».")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        } header: {
+            Text("Голосовые команды")
+        }
     }
 
     // MARK: - Команды

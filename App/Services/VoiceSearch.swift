@@ -8,11 +8,20 @@ import SwiftData
 final class AppRouter: ObservableObject {
     static let shared = AppRouter()
     @Published var navTarget: NavTarget?
+    /// Новая цель, пока навигатор уже открыт: он перестраивает маршрут, не закрываясь.
+    @Published var rerouteTarget: NavTarget?
+    /// Голосовая просьба открыть или закрыть видео в навигаторе.
+    @Published var videoRequest: VideoRequest?
 
     /// Открыть навигатор к точке (или внешний навигатор, если ключа Google нет).
     func navigate(name: String, lat: Double, lon: Double) {
         if GoogleNav.isAvailable {
-            navTarget = NavTarget(name: name, lat: lat, lon: lon)
+            let target = NavTarget(name: name, lat: lat, lon: lon)
+            if navTarget != nil {
+                rerouteTarget = target
+            } else {
+                navTarget = target
+            }
         } else {
             RouteLauncher.open(lat: lat, lon: lon, name: name)
         }
@@ -34,9 +43,13 @@ final class VoiceSearch: NSObject, ObservableObject {
     /// Язык распознавания: русский, если поддерживается, иначе язык телефона.
     private let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "ru-RU")) ?? SFSpeechRecognizer()
 
+    /// Слова-подсказки для распознавания (названия своих мест).
+    private var hints: [String] = []
+
     /// Слушать фразу; `done` получает распознанный текст после паузы в речи.
-    func start(done: @escaping (String) -> Void) {
+    func start(hints: [String] = [], done: @escaping (String) -> Void) {
         guard !isListening else { return }
+        self.hints = hints
         onFinish = done
         problem = nil
         transcript = ""
@@ -74,6 +87,9 @@ final class VoiceSearch: NSObject, ObservableObject {
         }
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.shouldReportPartialResults = true
+        // Речь распознаётся прямо в телефоне, без серверов Apple, если модель языка загружена.
+        if recognizer.supportsOnDeviceRecognition { request.requiresOnDeviceRecognition = true }
+        request.contextualStrings = hints
         self.request = request
         let input = engine.inputNode
         let format = input.outputFormat(forBus: 0)
@@ -140,19 +156,29 @@ enum PlaceResolver {
         var lon: Double
     }
 
+    /// `category` — "home" или "work", если команда уже разобрана (Claude); `keywords: false` — не искать
+    /// «домой»/«работу» по словам фразы (Claude уже решил, что это другое место).
     @MainActor
-    static func resolve(_ phrase: String, near: CLLocationCoordinate2D?) async -> Found? {
+    static func resolve(_ phrase: String, near: CLLocationCoordinate2D?,
+                        category forced: String? = nil, keywords: Bool = true) async -> Found? {
         let text = phrase.lowercased()
             .replacingOccurrences(of: "поехали ", with: "")
             .replacingOccurrences(of: "едем ", with: "")
             .trimmingCharacters(in: .whitespaces)
         let context = MainStore.shared.container.mainContext
         let places = (try? context.fetch(FetchDescriptor<SavedPlace>())) ?? []
-        let category: String? = ["домой", "дом", "home"].contains(where: text.contains) ? "home"
-            : (["на работу", "работа", "работу"].contains(where: text.contains) ? "work" : nil)
+        var category: String? = forced
+        if category == nil, keywords {
+            if ["домой", "дом", "home"].contains(where: text.contains) {
+                category = "home"
+            } else if ["на работу", "работа", "работу"].contains(where: text.contains) {
+                category = "work"
+            }
+        }
         if let category, let place = places.first(where: { $0.category == category }) {
             return Found(name: place.name, lat: place.lat, lon: place.lon)
         }
+        if forced != nil { return nil }
         if let place = places.first(where: { text.contains($0.name.lowercased()) || $0.name.lowercased().contains(text) }) {
             return Found(name: place.name, lat: place.lat, lon: place.lon)
         }
