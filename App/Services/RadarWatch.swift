@@ -55,41 +55,80 @@ final class RadarWatch: ObservableObject {
 
     // MARK: Камеры из OpenStreetMap
 
+    /// Общедоступные серверы Overpass бывают перегружены — пробуем по очереди.
+    private static let servers = [
+        "https://overpass-api.de/api/interpreter",
+        "https://overpass.private.coffee/api/interpreter",
+        "https://overpass.kumi.systems/api/interpreter",
+        "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
+    ]
+    private var lastTry = Date.distantPast
+
     private func fetch(around here: CLLocation) {
+        // После неудачи повторяем не чаще раза в минуту.
+        guard Date().timeIntervalSince(lastTry) > 60 else { return }
+        lastTry = Date()
         fetching = true
+        if cameras.isEmpty { loadSaved(near: here) }
         let query = String(format: "[out:json][timeout:15];node[\"highway\"=\"speed_camera\"](around:12000,%.5f,%.5f);out body;",
                            here.coordinate.latitude, here.coordinate.longitude)
-        var components = URLComponents(string: "https://overpass-api.de/api/interpreter")!
-        components.queryItems = [URLQueryItem(name: "data", value: query)]
-        guard let url = components.url else {
-            fetching = false
-            return
-        }
-        var request = URLRequest(url: url)
-        request.timeoutInterval = 20
-        request.setValue("PulseDrive/1.4 (personal iOS app)", forHTTPHeaderField: "User-Agent")
-        URLSession.shared.dataTask(with: request) { [weak self] data, _, _ in
+        Task {
             var found: [SpeedCamera]?
-            if let data, let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-               let elements = json["elements"] as? [[String: Any]] {
-                found = elements.compactMap { element -> SpeedCamera? in
-                    guard let id = element["id"] as? Int, let lat = element["lat"] as? Double,
-                          let lon = element["lon"] as? Double else { return nil }
-                    let tags = element["tags"] as? [String: Any]
-                    return SpeedCamera(id: id, lat: lat, lon: lon, limit: tags?["maxspeed"] as? String)
-                }
+            for server in Self.servers {
+                found = await Self.load(query, from: server)
+                if found != nil { break }
             }
-            DispatchQueue.main.async {
-                guard let self else { return }
+            let result = found
+            await MainActor.run {
                 self.fetching = false
-                // При ошибке сети оставляем прежний список и пробуем снова при следующем сдвиге.
-                if let found {
-                    self.cameras = found
-                    self.fetchedAt = here
-                }
+                // При неудаче оставляем прежний список и пробуем снова позже.
+                guard let result else { return }
+                self.cameras = result
+                self.fetchedAt = here
+                self.save(result, center: here)
             }
         }
-        .resume()
+    }
+
+    private static func load(_ query: String, from server: String) async -> [SpeedCamera]? {
+        guard let url = URL(string: server) else { return nil }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 20
+        request.setValue("PulseDrive/1.5 (personal iOS app)", forHTTPHeaderField: "User-Agent")
+        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        var allowed = CharacterSet.alphanumerics
+        allowed.insert(charactersIn: "-._~")
+        request.httpBody = ("data=" + (query.addingPercentEncoding(withAllowedCharacters: allowed) ?? "")).data(using: .utf8)
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let elements = json["elements"] as? [[String: Any]] else { return nil }
+        return elements.compactMap { element -> SpeedCamera? in
+            guard let id = element["id"] as? Int, let lat = element["lat"] as? Double,
+                  let lon = element["lon"] as? Double else { return nil }
+            let tags = element["tags"] as? [String: Any]
+            return SpeedCamera(id: id, lat: lat, lon: lon, limit: tags?["maxspeed"] as? String)
+        }
+    }
+
+    // Последний удачный список хранится на телефоне: камеры известны и без связи с сервером.
+    private func save(_ list: [SpeedCamera], center: CLLocation) {
+        let rows = list.map { ["id": $0.id, "lat": $0.lat, "lon": $0.lon, "limit": $0.limit ?? ""] as [String: Any] }
+        UserDefaults.standard.set(rows, forKey: "radar.cameras")
+        UserDefaults.standard.set([center.coordinate.latitude, center.coordinate.longitude], forKey: "radar.center")
+    }
+
+    private func loadSaved(near here: CLLocation) {
+        let defaults = UserDefaults.standard
+        guard let center = defaults.array(forKey: "radar.center") as? [Double], center.count == 2,
+              CLLocation(latitude: center[0], longitude: center[1]).distance(from: here) < 8000,
+              let rows = defaults.array(forKey: "radar.cameras") as? [[String: Any]] else { return }
+        cameras = rows.compactMap { row -> SpeedCamera? in
+            guard let id = row["id"] as? Int, let lat = row["lat"] as? Double, let lon = row["lon"] as? Double else { return nil }
+            let limit = row["limit"] as? String ?? ""
+            return SpeedCamera(id: id, lat: lat, lon: lon, limit: limit.isEmpty ? nil : limit)
+        }
     }
 
     // MARK: Предупреждение
