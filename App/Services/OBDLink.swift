@@ -403,7 +403,7 @@ final class OBDLink: NSObject, ObservableObject, CBCentralManagerDelegate, CBPer
             bluetoothProblem = "Bluetooth выключен"
             linkDropped()
         case .unauthorized:
-            bluetoothProblem = "Нет доступа к Bluetooth: Настройки → Pulse Life → Bluetooth"
+            bluetoothProblem = "Нет доступа к Bluetooth: Настройки → Pulse Drive → Bluetooth"
         case .unsupported:
             bluetoothProblem = "Bluetooth не поддерживается"
         default:
