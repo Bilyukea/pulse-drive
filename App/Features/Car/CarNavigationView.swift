@@ -50,6 +50,14 @@ struct NavTarget: Identifiable {
     var lon: Double
 }
 
+/// Ближайший манёвр — для собственной шапки навигатора.
+struct NavStep: Equatable {
+    var icon: String
+    var meters: Double?
+    var road: String
+    var instruction: String
+}
+
 /// Состояние навигации для SwiftUI-оверлея.
 final class NavigationModel: NSObject, ObservableObject, GMSNavigatorListener {
     enum Phase: Equatable {
@@ -64,6 +72,10 @@ final class NavigationModel: NSObject, ObservableObject, GMSNavigatorListener {
     @Published var remainingSeconds: TimeInterval?
     /// Насколько превышено ограничение, %; nil — не превышено.
     @Published var speedingPercent: Double?
+    /// Ближайший манёвр и следующий за ним.
+    @Published var step: NavStep?
+    @Published var nextStep: NavStep?
+    @Published var isRerouting = false
     @Published private(set) var target: NavTarget
     weak var mapView: GMSMapView?
     /// Запись поездки начата навигатором (адаптера не было) — закончим её при выходе.
@@ -92,7 +104,19 @@ final class NavigationModel: NSObject, ObservableObject, GMSNavigatorListener {
         target = newTarget
         routed = false
         phase = .starting
+        step = nil
+        nextStep = nil
         startRoute()
+    }
+
+    /// Отступы карты: элементы Google (знак ограничения, спидометр, кнопка «к себе») не уходят под наши панели.
+    func setPadding(top: CGFloat, bottom: CGFloat) {
+        mapView?.padding = UIEdgeInsets(top: top, left: 0, bottom: bottom, right: 0)
+    }
+
+    /// Вернуть камеру к машине.
+    func recenter() {
+        mapView?.cameraMode = .following
     }
 
     private func startRoute() {
@@ -109,7 +133,14 @@ final class NavigationModel: NSObject, ObservableObject, GMSNavigatorListener {
         routed = true
         mapView.isNavigationEnabled = true
         mapView.travelMode = .driving
-        mapView.settings.compassButton = true
+        // Шапку и подвал рисуем сами (в стиле iOS); от Google остаются карта, знак ограничения и спидометр.
+        mapView.settings.isNavigationHeaderEnabled = false
+        mapView.settings.isNavigationFooterEnabled = false
+        mapView.settings.isNavigationReportIncidentButtonEnabled = false
+        mapView.settings.isRecenterButtonEnabled = false
+        mapView.settings.compassButton = false
+        mapView.shouldDisplaySpeedLimit = true
+        mapView.shouldDisplaySpeedometer = true
         mapView.navigator?.remove(self)
         mapView.navigator?.add(self)
         GoogleNav.countRoute()
@@ -162,10 +193,53 @@ final class NavigationModel: NSObject, ObservableObject, GMSNavigatorListener {
         }
     }
 
+    /// Значок манёвра из набора iOS (SF Symbols).
+    private static func icon(for maneuver: GMSNavigationManeuver) -> String {
+        switch maneuver {
+        case .turnLeft, .onRampLeft, .offRampLeft, .turnSharpLeft, .onRampSharpLeft, .offRampSharpLeft:
+            return "arrow.turn.up.left"
+        case .turnRight, .onRampRight, .offRampRight, .turnSharpRight, .onRampSharpRight, .offRampSharpRight:
+            return "arrow.turn.up.right"
+        case .turnSlightLeft, .turnKeepLeft, .forkLeft, .onRampSlightLeft, .onRampKeepLeft,
+             .offRampSlightLeft, .offRampKeepLeft:
+            return "arrow.up.left"
+        case .turnSlightRight, .turnKeepRight, .forkRight, .onRampSlightRight, .onRampKeepRight,
+             .offRampSlightRight, .offRampKeepRight:
+            return "arrow.up.right"
+        case .turnUTurnClockwise, .onRampUTurnClockwise, .offRampUTurnClockwise:
+            return "arrow.uturn.right"
+        case .turnUTurnCounterClockwise, .onRampUTurnCounterClockwise, .offRampUTurnCounterClockwise:
+            return "arrow.uturn.left"
+        case .mergeLeft, .mergeRight, .mergeUnspecified:
+            return "arrow.triangle.merge"
+        case .destination, .destinationLeft, .destinationRight:
+            return "flag.checkered"
+        case .ferryBoat, .ferryTrain:
+            return "ferry.fill"
+        case .straight, .depart, .nameChange, .onRampUnspecified, .offRampUnspecified, .unknown:
+            return "arrow.up"
+        default:
+            // Остались только круговые развязки.
+            return "arrow.triangle.2.circlepath"
+        }
+    }
+
+    private static func describe(_ info: GMSNavigationStepInfo, meters: Double?) -> NavStep {
+        var road = info.simpleRoadName.isEmpty ? info.fullRoadName : info.simpleRoadName
+        if let exit = info.exitNumber, !exit.isEmpty { road = "Съезд \(exit)" + (road.isEmpty ? "" : " · \(road)") }
+        let roundabout = icon(for: info.maneuver) == "arrow.triangle.2.circlepath"
+        if roundabout, info.roundaboutTurnNumber > 0 {
+            road = "\(info.roundaboutTurnNumber)-й съезд" + (road.isEmpty ? "" : " · \(road)")
+        }
+        return NavStep(icon: icon(for: info.maneuver), meters: meters, road: road, instruction: info.fullInstructionText)
+    }
+
     // MARK: - GMSNavigatorListener
 
     func navigator(_ navigator: GMSNavigator, didArriveAt waypoint: GMSNavigationWaypoint) {
         phase = .arrived
+        step = nil
+        nextStep = nil
         navigator.isGuidanceActive = false
     }
 
@@ -175,6 +249,23 @@ final class NavigationModel: NSObject, ObservableObject, GMSNavigatorListener {
 
     func navigator(_ navigator: GMSNavigator, didUpdateSpeedingPercentage percentageAboveLimit: CGFloat) {
         speedingPercent = percentageAboveLimit > 0 ? Double(percentageAboveLimit) : nil
+    }
+
+    /// Пошаговые данные маршрута — из них рисуется наша шапка.
+    @objc(navigator:didUpdateNavInfo:)
+    func navigator(_ navigator: GMSNavigator, didUpdate navInfo: GMSNavigationNavInfo) {
+        isRerouting = navInfo.navState == .rerouting
+        guard navInfo.navState == .enroute, let current = navInfo.currentStep else {
+            if navInfo.navState != .rerouting { step = nil; nextStep = nil }
+            return
+        }
+        let meters = navInfo.distanceToCurrentStepMeters
+        step = Self.describe(current, meters: meters >= 0 && meters.isFinite ? meters : nil)
+        nextStep = navInfo.remainingSteps.first.map { Self.describe($0, meters: $0.distanceFromPrevStepMeters) }
+        let total = navInfo.distanceToFinalDestinationMeters
+        let seconds = navInfo.timeToFinalDestinationSeconds
+        if total >= 0, total.isFinite { remainingMeters = total }
+        if seconds >= 0, seconds.isFinite { remainingSeconds = seconds }
     }
 }
 
@@ -193,55 +284,101 @@ struct GoogleNavigationMap: UIViewRepresentable {
     func updateUIView(_ uiView: GMSMapView, context: Context) {}
 }
 
-/// Окно YouTube (мобильный сайт) — только в режиме пассажира. `query` — голосовой поиск видео.
-struct YouTubeWindow: UIViewRepresentable {
-    var query: String?
+/// Окно YouTube (мобильный сайт). Одно на всё приложение: вход в аккаунт и место в ролике не теряются,
+/// когда окно закрывают и открывают снова.
+final class YouTubeBrowser: ObservableObject {
+    static let shared = YouTubeBrowser()
 
-    final class Coordinator {
-        var loadedQuery: String?
-    }
+    let webView: WKWebView
+    private var loaded = false
 
-    func makeCoordinator() -> Coordinator { Coordinator() }
-
-    func makeUIView(context: Context) -> WKWebView {
+    private init() {
         let configuration = WKWebViewConfiguration()
         configuration.allowsInlineMediaPlayback = true
         configuration.mediaTypesRequiringUserActionForPlayback = []
-        let view = WKWebView(frame: .zero, configuration: configuration)
-        view.allowsBackForwardNavigationGestures = true
-        load(view, context: context)
-        return view
+        // Данные сайта (вход в аккаунт Google) хранятся на телефоне постоянно.
+        configuration.websiteDataStore = .default()
+        // Представляемся мобильным Safari: без этого Google не пускает ко входу в аккаунт.
+        configuration.applicationNameForUserAgent = "Version/18.0 Mobile/15E148 Safari/604.1"
+        webView = WKWebView(frame: .zero, configuration: configuration)
+        webView.allowsBackForwardNavigationGestures = true
+        webView.isOpaque = false
+        webView.backgroundColor = .black
     }
 
-    func updateUIView(_ uiView: WKWebView, context: Context) {
-        if query != context.coordinator.loadedQuery { load(uiView, context: context) }
-    }
-
-    private func load(_ view: WKWebView, context: Context) {
-        context.coordinator.loadedQuery = query
+    /// Открыть главную или результаты поиска.
+    func open(query: String?) {
         var address = "https://m.youtube.com"
         if let query, !query.isEmpty,
            let encoded = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
             address += "/results?search_query=\(encoded)"
+        } else if loaded {
+            return
         }
-        if let url = URL(string: address) { view.load(URLRequest(url: url)) }
+        loaded = true
+        if let url = URL(string: address) { webView.load(URLRequest(url: url)) }
+    }
+
+    func home() {
+        loaded = true
+        if let url = URL(string: "https://m.youtube.com") { webView.load(URLRequest(url: url)) }
+    }
+
+    func signIn() {
+        loaded = true
+        let address = "https://accounts.google.com/ServiceLogin?service=youtube&continue=https%3A%2F%2Fm.youtube.com%2F"
+        if let url = URL(string: address) { webView.load(URLRequest(url: url)) }
+    }
+
+    /// Окно закрыто — звук не должен продолжаться.
+    func pause() {
+        webView.evaluateJavaScript("document.querySelectorAll('video').forEach(function (v) { v.pause(); });")
     }
 }
 
-/// Экран навигатора: карта Google с ограничением скорости и спидометром, сверху — данные с адаптера.
-/// Режим пассажира открывает окно YouTube; поверх видео всегда видны скорость и сигнал превышения,
-/// а знак ограничения Google в левом нижнем углу карты окно не закрывает.
+struct YouTubeWindow: UIViewRepresentable {
+    func makeUIView(context: Context) -> UIView {
+        let container = UIView()
+        container.backgroundColor = .black
+        attach(to: container)
+        return container
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {
+        if YouTubeBrowser.shared.webView.superview !== uiView { attach(to: uiView) }
+    }
+
+    private func attach(to container: UIView) {
+        let webView = YouTubeBrowser.shared.webView
+        webView.removeFromSuperview()
+        webView.frame = container.bounds
+        webView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        container.addSubview(webView)
+    }
+}
+
+/// Экран навигатора: карта Google, поверх неё свои панели в стиле iOS — манёвр сверху, время прибытия и кнопки снизу.
+/// Окно YouTube перетаскивается за верхнюю плашку и меняет размер за нижний правый угол;
+/// на плашке всегда видны скорость и превышение.
 struct CarNavigationView: View {
     @StateObject private var model: NavigationModel
     @ObservedObject private var voice = VoiceCommander.shared
     @ObservedObject private var router = AppRouter.shared
     @ObservedObject private var service = CarTripService.shared
     @Environment(\.dismiss) private var dismiss
-    @State private var passenger = false
-    @State private var askPassenger = false
     @State private var showVideo = false
-    @State private var videoQuery: String?
-    @State private var pendingQuery: String?
+    @State private var videoFull = false
+    /// Положение (левый верхний угол) и размер окна видео — запоминаются между поездками.
+    @AppStorage("video.x") private var videoX = 12.0
+    @AppStorage("video.y") private var videoY = 150.0
+    @AppStorage("video.w") private var videoW = 0.0
+    @AppStorage("video.h") private var videoH = 240.0
+    @State private var dragStart: CGPoint?
+    @State private var sizeStart: CGSize?
+
+    private let stripHeight: CGFloat = 40
+    private let barHeight: CGFloat = 86
+    private let headerHeight: CGFloat = 96
 
     init(target: NavTarget) {
         _model = StateObject(wrappedValue: NavigationModel(target: target))
@@ -257,31 +394,38 @@ struct CarNavigationView: View {
 
     var body: some View {
         GeometryReader { geometry in
-            ZStack(alignment: .top) {
+            ZStack(alignment: .topLeading) {
                 GoogleNavigationMap(model: model)
                     .ignoresSafeArea()
+
                 VStack(spacing: 8) {
-                    topBar
+                    header
+                    carChips
                     messages
+                    Spacer()
+                    sideButtons
+                    bottomBar
                 }
-                .padding(.horizontal, 12)
-                // Оставляем место под подсказки поворотов Google сверху.
-                .padding(.top, 110)
+                .padding(.horizontal, 10)
+                .padding(.bottom, 4)
 
-                if showVideo && passenger {
-                    videoPanel(width: geometry.size.width)
+                if showVideo {
+                    videoPanel(in: geometry.size)
                 }
-
-                bottomButtons
             }
         }
         .onAppear {
             UIApplication.shared.isIdleTimerDisabled = true
             service.startMonitoring()
+            // Карта создаётся чуть позже экрана.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                model.setPadding(top: headerHeight + 8, bottom: barHeight + 8)
+            }
         }
         .onDisappear {
             model.finish()
             voice.stop()
+            YouTubeBrowser.shared.pause()
             service.stopMonitoring()
             UIApplication.shared.isIdleTimerDisabled = false
         }
@@ -291,172 +435,325 @@ struct CarNavigationView: View {
             router.rerouteTarget = nil
             model.reroute(to: target)
         }
-        // Голосом: «включи на ютубе …» / «закрой видео». Режим пассажира всё равно подтверждается касанием.
+        // Голосом: «включи на ютубе …» / «закрой видео».
         .onChange(of: router.videoRequest?.id) { _, _ in
             guard let request = router.videoRequest else { return }
             router.videoRequest = nil
             if request.close {
-                showVideo = false
-            } else if passenger {
-                videoQuery = request.query
-                showVideo = true
+                closeVideo()
             } else {
-                pendingQuery = request.query
-                askPassenger = true
-            }
-        }
-        .confirmationDialog("Видео в машине", isPresented: $askPassenger, titleVisibility: .visible) {
-            Button("Я пассажир, не за рулём") {
-                passenger = true
-                videoQuery = pendingQuery
-                pendingQuery = nil
+                YouTubeBrowser.shared.open(query: request.query)
                 showVideo = true
             }
-            Button("Отмена", role: .cancel) {}
-        } message: {
-            Text("Смотреть видео за рулём опасно и запрещено. Включайте, только если телефон держит пассажир.")
         }
     }
 
-    // MARK: - Верх
+    // MARK: - Шапка: ближайший манёвр
 
-    private var topBar: some View {
-        HStack(spacing: 10) {
-            if let meters = model.remainingMeters {
-                chip(meters >= 1000 ? "\((meters / 1000).short) км" : "\(Int(meters)) м", "осталось")
+    private var header: some View {
+        HStack(spacing: 14) {
+            Image(systemName: headerIcon)
+                .font(.system(size: 38, weight: .bold))
+                .frame(width: 52)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(headerTitle)
+                    .font(.system(size: 30, weight: .bold, design: .rounded).monospacedDigit())
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
+                Text(headerSubtitle)
+                    .font(.headline)
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.75)
+                    .opacity(0.92)
             }
-            if let seconds = model.remainingSeconds {
-                chip(CarFormat.duration(seconds), "в пути")
+            Spacer(minLength: 0)
+            if let next = model.nextStep, model.step != nil {
+                VStack(spacing: 2) {
+                    Text("затем").font(.caption2).opacity(0.8)
+                    Image(systemName: next.icon).font(.title3.weight(.semibold))
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(.white.opacity(0.16), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             }
-            if let rpm = service.liveRPM {
-                chip("\(Int(rpm))", "об/мин")
-            }
-            if let per100 {
-                chip(per100.short, "л/100")
-            }
-            Spacer()
-            Button {
-                dismiss()
-            } label: {
-                Image(systemName: "xmark.circle.fill")
-                    .font(.title)
-                    .symbolRenderingMode(.palette)
-                    .foregroundStyle(.white, .black.opacity(0.6))
-            }
-            .accessibilityLabel("Закончить навигацию")
+        }
+        .foregroundStyle(.white)
+        .padding(.horizontal, 16)
+        .frame(maxWidth: .infinity, minHeight: headerHeight, alignment: .leading)
+        .background(headerColor.gradient, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .shadow(color: .black.opacity(0.25), radius: 8, y: 3)
+    }
+
+    private var headerColor: Color {
+        switch model.phase {
+        case .failed: return .red
+        case .arrived: return .green
+        default: return Color(red: 0.0, green: 0.42, blue: 0.95)
         }
     }
+
+    private var headerIcon: String {
+        switch model.phase {
+        case .failed: return "exclamationmark.triangle.fill"
+        case .arrived: return "flag.checkered"
+        case .starting: return "point.topleft.down.to.point.bottomright.curvepath"
+        case .guiding: return model.isRerouting ? "arrow.triangle.2.circlepath" : (model.step?.icon ?? "arrow.up")
+        }
+    }
+
+    private var headerTitle: String {
+        switch model.phase {
+        case .failed: return "Маршрута нет"
+        case .arrived: return "Вы приехали"
+        case .starting: return "Строю маршрут…"
+        case .guiding:
+            if model.isRerouting { return "Перестраиваю…" }
+            if let meters = model.step?.meters { return Self.distance(meters) }
+            return model.remainingMeters.map(Self.distance) ?? "В пути"
+        }
+    }
+
+    private var headerSubtitle: String {
+        switch model.phase {
+        case .failed(let message): return message
+        case .arrived, .starting: return model.target.name
+        case .guiding:
+            guard let step = model.step else { return model.target.name }
+            return step.road.isEmpty ? (step.instruction.isEmpty ? model.target.name : step.instruction) : step.road
+        }
+    }
+
+    /// 1840 → «1,8 км», 320 → «300 м», 45 → «50 м»
+    private static func distance(_ meters: Double) -> String {
+        if meters >= 10_000 { return "\(Int((meters / 1000).rounded())) км" }
+        if meters >= 1000 { return "\((meters / 1000).short) км" }
+        let step: Double = meters >= 300 ? 50 : 10
+        return "\(Int(max(step, (meters / step).rounded() * step))) м"
+    }
+
+    // MARK: - Данные адаптера и сообщения
 
     @ViewBuilder
+    private var carChips: some View {
+        if service.liveRPM != nil || per100 != nil {
+            HStack(spacing: 8) {
+                if let rpm = service.liveRPM { chip("\(Int(rpm))", "об/мин") }
+                if let per100 { chip(per100.short, "л/100") }
+                Spacer()
+            }
+        }
+    }
+
     private var messages: some View {
-        if case .failed(let message) = model.phase {
-            banner(message, color: .red)
-        }
-        if model.phase == .arrived {
-            banner("Вы приехали: \(model.target.name)", color: .green)
-        }
         VoiceStatusBanner()
     }
 
-    private func banner(_ text: String, color: Color) -> some View {
-        Text(text)
-            .font(.subheadline)
-            .padding(10)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(color.opacity(0.88), in: RoundedRectangle(cornerRadius: 10))
-            .foregroundStyle(.white)
+    private func chip(_ value: String, _ unit: String) -> some View {
+        HStack(spacing: 4) {
+            Text(value).font(.subheadline.weight(.bold).monospacedDigit())
+            Text(unit).font(.caption)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .background(.regularMaterial, in: Capsule())
+    }
+
+    // MARK: - Низ: кнопки и время прибытия
+
+    private var sideButtons: some View {
+        HStack {
+            Spacer()
+            VStack(spacing: 10) {
+                roundButton("location.fill", tint: .white, foreground: .blue, label: "К машине на карте") {
+                    model.recenter()
+                }
+                roundButton("play.rectangle.fill", tint: showVideo ? .red : .white,
+                            foreground: showVideo ? .white : .red, label: "YouTube") {
+                    if showVideo {
+                        closeVideo()
+                    } else {
+                        YouTubeBrowser.shared.open(query: nil)
+                        showVideo = true
+                    }
+                }
+                roundButton(voice.isListening ? "waveform" : "mic.fill",
+                            tint: voice.isListening ? .red : .blue, foreground: .white,
+                            label: "Голосовая команда") {
+                    voice.toggle()
+                }
+            }
+        }
+    }
+
+    private func roundButton(_ icon: String, tint: Color, foreground: Color, label: String,
+                             action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.title3.weight(.semibold))
+                .foregroundStyle(foreground)
+                .frame(width: 50, height: 50)
+                .background(tint, in: Circle())
+                .shadow(color: .black.opacity(0.25), radius: 4, y: 2)
+        }
+        .accessibilityLabel(label)
+    }
+
+    private var bottomBar: some View {
+        HStack(spacing: 14) {
+            VStack(alignment: .leading, spacing: 2) {
+                if let seconds = model.remainingSeconds {
+                    Text(Date().addingTimeInterval(seconds), style: .time)
+                        .font(.system(size: 28, weight: .bold, design: .rounded).monospacedDigit())
+                    HStack(spacing: 6) {
+                        Text(CarFormat.duration(seconds))
+                        if let meters = model.remainingMeters {
+                            Text("·")
+                            Text(meters >= 1000 ? "\((meters / 1000).short) км" : "\(Int(meters)) м")
+                        }
+                    }
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                } else {
+                    Text(model.target.name)
+                        .font(.headline)
+                        .lineLimit(2)
+                }
+            }
+            Spacer(minLength: 0)
+            Button {
+                dismiss()
+            } label: {
+                Text("Завершить")
+                    .font(.headline)
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 12)
+                    .background(.red, in: Capsule())
+            }
+            .accessibilityLabel("Закончить навигацию")
+        }
+        .padding(.horizontal, 18)
+        .frame(maxWidth: .infinity, minHeight: barHeight)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .shadow(color: .black.opacity(0.2), radius: 8, y: 2)
     }
 
     // MARK: - Видео
 
-    /// Окно видео справа сверху; левый нижний угол карты со знаком ограничения остаётся открытым.
-    private func videoPanel(width: CGFloat) -> some View {
-        VStack(spacing: 0) {
+    private func closeVideo() {
+        showVideo = false
+        videoFull = false
+        YouTubeBrowser.shared.pause()
+    }
+
+    /// Рамка окна видео в пределах экрана.
+    private func videoFrame(in size: CGSize) -> CGRect {
+        if videoFull { return CGRect(origin: .zero, size: size) }
+        let width = min(max(videoW > 0 ? videoW : size.width - 24, 200), size.width)
+        let height = min(max(videoH, 120), size.height - stripHeight)
+        let x = min(max(videoX, 0), size.width - width)
+        let y = min(max(videoY, 0), size.height - height - stripHeight)
+        return CGRect(x: x, y: y, width: width, height: height + stripHeight)
+    }
+
+    private func videoPanel(in size: CGSize) -> some View {
+        let frame = videoFrame(in: size)
+        return VStack(spacing: 0) {
             speedStrip
-            YouTubeWindow(query: videoQuery)
-                .frame(height: min(width * 0.62, 300))
+                .frame(height: stripHeight)
+                // За плашку окно перетаскивается.
+                .gesture(DragGesture(coordinateSpace: .global)
+                    .onChanged { value in
+                        guard !videoFull else { return }
+                        let start = dragStart ?? frame.origin
+                        dragStart = start
+                        videoX = start.x + value.translation.width
+                        videoY = start.y + value.translation.height
+                    }
+                    .onEnded { _ in
+                        dragStart = nil
+                        videoX = videoFrame(in: size).minX
+                        videoY = videoFrame(in: size).minY
+                    })
+            YouTubeWindow()
+                .overlay(alignment: .bottomTrailing) {
+                    if !videoFull { resizeHandle(frame: frame, in: size) }
+                }
         }
-        .frame(width: width - 24)
-        .clipShape(RoundedRectangle(cornerRadius: 12))
-        .shadow(radius: 6)
-        .padding(.top, 180)
+        .frame(width: frame.width, height: frame.height)
+        .clipShape(RoundedRectangle(cornerRadius: videoFull ? 0 : 14, style: .continuous))
+        .shadow(radius: 8)
+        .offset(x: frame.minX, y: frame.minY)
+    }
+
+    /// Уголок: тянуть, чтобы изменить размер окна.
+    private func resizeHandle(frame: CGRect, in size: CGSize) -> some View {
+        Image(systemName: "arrow.up.left.and.arrow.down.right")
+            .font(.footnote.weight(.bold))
+            .foregroundStyle(.white)
+            .frame(width: 34, height: 34)
+            .background(.black.opacity(0.6), in: Circle())
+            .padding(6)
+            .gesture(DragGesture(coordinateSpace: .global)
+                .onChanged { value in
+                    let start = sizeStart ?? CGSize(width: frame.width, height: frame.height - stripHeight)
+                    sizeStart = start
+                    videoX = frame.minX
+                    videoY = frame.minY
+                    videoW = min(max(start.width + value.translation.width, 200), size.width - frame.minX)
+                    videoH = min(max(start.height + value.translation.height, 120),
+                                 size.height - frame.minY - stripHeight)
+                }
+                .onEnded { _ in sizeStart = nil })
+            .accessibilityLabel("Изменить размер окна")
     }
 
     /// Плашка над видео: скорость и превышение — видна всегда, пока открыто видео.
     private var speedStrip: some View {
         let speeding = model.speedingPercent != nil
-        return HStack(spacing: 10) {
-            Image(systemName: speeding ? "exclamationmark.triangle.fill" : "speedometer")
+        return HStack(spacing: 8) {
+            Image(systemName: speeding ? "exclamationmark.triangle.fill" : "line.3.horizontal")
             Text(speed.map { "\(Int($0.rounded())) км/ч" } ?? "— км/ч")
                 .font(.headline.monospacedDigit())
             if let percent = model.speedingPercent {
-                Text("превышение на \(Int(percent.rounded()))%")
+                Text("+\(Int(percent.rounded()))%")
                     .font(.subheadline.weight(.semibold))
-            } else {
-                Text("в пределах ограничения").font(.subheadline)
             }
-            Spacer()
-            Button {
-                showVideo = false
+            if let step = model.step, let meters = step.meters {
+                Image(systemName: step.icon).font(.subheadline.weight(.bold))
+                Text(Self.distance(meters)).font(.subheadline.monospacedDigit())
+            }
+            Spacer(minLength: 0)
+            Menu {
+                Button("Главная YouTube", systemImage: "house") { YouTubeBrowser.shared.home() }
+                Button("Войти в аккаунт Google", systemImage: "person.crop.circle") {
+                    videoFull = true
+                    YouTubeBrowser.shared.signIn()
+                }
+                Button("Назад", systemImage: "chevron.backward") { YouTubeBrowser.shared.webView.goBack() }
+                Button("Обновить", systemImage: "arrow.clockwise") { YouTubeBrowser.shared.webView.reload() }
             } label: {
-                Image(systemName: "xmark")
+                Image(systemName: "ellipsis.circle").font(.headline).frame(width: 34, height: stripHeight)
+            }
+            Button {
+                videoFull.toggle()
+            } label: {
+                Image(systemName: videoFull ? "arrow.down.right.and.arrow.up.left" : "arrow.up.backward.and.arrow.down.forward")
                     .font(.headline)
+                    .frame(width: 34, height: stripHeight)
+            }
+            .accessibilityLabel(videoFull ? "Свернуть в окно" : "На весь экран")
+            Button {
+                closeVideo()
+            } label: {
+                Image(systemName: "xmark").font(.headline).frame(width: 34, height: stripHeight)
             }
             .accessibilityLabel("Закрыть видео")
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
+        .padding(.leading, 12)
+        .padding(.trailing, 4)
         .foregroundStyle(.white)
-        .background(speeding ? Color.red : Color.black.opacity(0.85))
-    }
-
-    // MARK: - Кнопки
-
-    private var bottomButtons: some View {
-        VStack {
-            Spacer()
-            HStack(spacing: 14) {
-                Spacer()
-                roundButton(voice.isListening ? "waveform" : "mic.fill",
-                            tint: voice.isListening ? .red : .blue,
-                            label: "Голосовая команда") {
-                    voice.toggle()
-                }
-                roundButton("play.rectangle.fill", tint: showVideo ? .red : .gray, label: "YouTube") {
-                    if showVideo {
-                        showVideo = false
-                    } else if passenger {
-                        showVideo = true
-                    } else {
-                        askPassenger = true
-                    }
-                }
-            }
-            // Над нижней панелью Google (время прибытия), справа — чтобы не закрыть знак ограничения слева.
-            .padding(.trailing, 16)
-            .padding(.bottom, 120)
-        }
-    }
-
-    private func roundButton(_ icon: String, tint: Color, label: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: icon)
-                .font(.title2)
-                .foregroundStyle(.white)
-                .frame(width: 56, height: 56)
-                .background(tint, in: Circle())
-                .shadow(radius: 4)
-        }
-        .accessibilityLabel(label)
-    }
-
-    private func chip(_ value: String, _ unit: String) -> some View {
-        VStack(spacing: 0) {
-            Text(value).font(.subheadline.weight(.bold).monospacedDigit())
-            Text(unit).font(.caption2)
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 4)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 8))
+        .background(speeding ? Color.red : Color.black.opacity(0.9))
+        .contentShape(Rectangle())
     }
 }

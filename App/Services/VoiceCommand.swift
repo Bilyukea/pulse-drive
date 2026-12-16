@@ -227,7 +227,7 @@ final class VoiceCommander: ObservableObject {
 
         case .youtube:
             guard router.navTarget != nil else {
-                return show("YouTube открывается в навигаторе, в режиме пассажира", error: true)
+                return show("YouTube открывается в навигаторе — сначала проложите маршрут", error: true)
             }
             router.videoRequest = VideoRequest(query: command.query)
             show((command.reply ?? "Открываю YouTube") + suffix)
