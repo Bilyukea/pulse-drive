@@ -50,6 +50,7 @@ enum ClaudeAPI {
 struct VoiceCommand: Decodable, Equatable {
     enum Action: String, Decodable {
         case navigate
+        case addStop = "add_stop"
         case stopNavigation = "stop_navigation"
         case youtube
         case closeVideo = "close_video"
@@ -117,6 +118,10 @@ enum CommandParser {
         Действия:
         - navigate — проложить маршрут. destination: "home" для дома, "work" для работы, точное имя сохранённого места, \
         если речь о нём, иначе короткий запрос для поиска на карте (название и, если сказан, город; без слов «поехали», «ближайший»).
+        - add_stop — заехать куда-то по пути, не меняя конечный пункт: «заедем на заправку», «найди по пути кафе», \
+        «нужен банкомат». Используй, когда навигация идёт и речь о попутной остановке или о поиске места на карте. \
+        destination — короткий запрос для поиска (например «Orlen», «McDonald's», «bankomat»). \
+        Водителю покажут несколько вариантов на выбор.
         - stop_navigation — закончить или отменить маршрут.
         - youtube — включить видео или музыку на YouTube; query — что искать (пусто, если просто открыть).
         - close_video — закрыть видео.
@@ -135,7 +140,7 @@ enum CommandParser {
         let schema: [String: Any] = [
             "type": "object",
             "properties": [
-                "action": ["type": "string", "enum": ["navigate", "stop_navigation", "youtube", "close_video",
+                "action": ["type": "string", "enum": ["navigate", "add_stop", "stop_navigation", "youtube", "close_video",
                                                       "save_parking", "to_parking", "guide", "quiet", "chat",
                                                       "unknown"]],
                 "destination": ["type": "string"],
@@ -205,6 +210,14 @@ enum CommandParser {
         }
         if has(["замолчи", "хватит", "тихо", "помолчи"]) {
             return VoiceCommand(action: .quiet, reply: "Молчу")
+        }
+        if has(["заехать", "заедем", "по пути", "по дороге"]) {
+            var query = t
+            for word in ["нужно", "надо", "давай", "заехать", "заедем", "по пути", "по дороге", "найди", " на ", " в "] {
+                query = query.replacingOccurrences(of: word, with: " ")
+            }
+            return VoiceCommand(action: .addStop, destination: query.trimmingCharacters(in: .whitespaces),
+                                reply: "Ищу по пути")
         }
         if has(["стоп", "закончи навигацию", "отмени маршрут", "отмена маршрута", "заверши маршрут"]) {
             return VoiceCommand(action: .stopNavigation, reply: "Навигация закончена")
@@ -308,6 +321,20 @@ final class VoiceCommander: ObservableObject {
             }
             router.navigate(name: found.name, lat: found.lat, lon: found.lon)
             show("Едем: \(found.name)" + suffix)
+
+        case .addStop:
+            let query = command.destination?.trimmingCharacters(in: .whitespaces) ?? ""
+            guard !query.isEmpty else { return show("Не поняла, что найти: «\(text)»", error: true) }
+            if router.navTarget != nil {
+                router.searchRequest = SearchRequest(query: query)
+                show("Ищу по пути: \(query)" + suffix)
+            } else if let found = await PlaceResolver.resolve(query, near: CarTripService.shared.liveCoordinate,
+                                                              keywords: false) {
+                router.navigate(name: found.name, lat: found.lat, lon: found.lon)
+                show("Едем: \(found.name)" + suffix)
+            } else {
+                show("Не нашла «\(query)»", error: true)
+            }
 
         case .stopNavigation:
             guard router.navTarget != nil else { return show("Навигация и так не запущена") }

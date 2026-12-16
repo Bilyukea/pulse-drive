@@ -12,6 +12,8 @@ final class AppRouter: ObservableObject {
     @Published var rerouteTarget: NavTarget?
     /// Голосовая просьба открыть или закрыть видео в навигаторе.
     @Published var videoRequest: VideoRequest?
+    /// Голосовая просьба найти место по пути — навигатор показывает варианты на выбор.
+    @Published var searchRequest: SearchRequest?
 
     /// Открыть навигатор к точке (или внешний навигатор, если ключа Google нет).
     func navigate(name: String, lat: Double, lon: Double) {

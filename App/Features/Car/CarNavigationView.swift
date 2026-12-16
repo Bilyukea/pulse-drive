@@ -84,7 +84,14 @@ final class NavigationModel: NSObject, ObservableObject, GMSNavigatorListener, G
     /// Тема карты: 0 — авто (по подсказке навигатора: день или ночь), 1 — день, 2 — ночь.
     private var theme = 0
     private var cameraMarkers: [Int: GMSMarker] = [:]
+    private var searchMarkers: [GMSMarker] = []
     @Published private(set) var target: NavTarget
+    /// Промежуточные точки — заезды по пути; конечный пункт остаётся `target`.
+    @Published private(set) var stops: [NavTarget] = []
+    /// Линия текущего маршрута — для поиска «по пути» и профиля высот.
+    private(set) var routePath: [CLLocationCoordinate2D] = []
+    /// Пошаговые данные приходят — остаток пути берём из них (до конечного пункта, а не до заезда).
+    private var hasNavInfo = false
     weak var mapView: GMSMapView?
     /// Запись поездки начата навигатором (адаптера не было) — закончим её при выходе.
     private var startedManualTrip = false
@@ -111,11 +118,49 @@ final class NavigationModel: NSObject, ObservableObject, GMSNavigatorListener, G
     /// Новый пункт назначения во время навигации (голосом).
     func reroute(to newTarget: NavTarget) {
         target = newTarget
+        stops = []
         routed = false
         phase = .starting
         step = nil
         nextStep = nil
         startRoute()
+    }
+
+    /// Заехать по пути: ближайшей промежуточной точкой, конечный пункт не меняется.
+    func addStop(_ stop: NavTarget) {
+        stops.insert(stop, at: 0)
+        routed = false
+        startRoute()
+    }
+
+    func removeStop(_ stop: NavTarget) {
+        stops.removeAll { $0.id == stop.id }
+        routed = false
+        startRoute()
+    }
+
+    /// Варианты из поиска — красными метками на карте; пустой список убирает метки.
+    func showSearchResults(_ results: [RouteSearchResult]) {
+        searchMarkers.forEach { $0.map = nil }
+        searchMarkers = []
+        guard let mapView, !results.isEmpty else {
+            if phase == .guiding { mapView?.cameraMode = .following }
+            return
+        }
+        var bounds = GMSCoordinateBounds()
+        for (index, result) in results.enumerated() {
+            let position = CLLocationCoordinate2D(latitude: result.lat, longitude: result.lon)
+            let marker = GMSMarker(position: position)
+            marker.title = "\(index + 1). \(result.name)"
+            marker.icon = GMSMarker.markerImage(with: .systemRed)
+            marker.map = mapView
+            searchMarkers.append(marker)
+            bounds = bounds.includingCoordinate(position)
+        }
+        if let here = CarTripService.shared.liveCoordinate { bounds = bounds.includingCoordinate(here) }
+        // Показать все варианты разом; нижняя половина экрана занята списком.
+        mapView.cameraMode = .free
+        mapView.animate(with: GMSCameraUpdate.fit(bounds, with: UIEdgeInsets(top: 60, left: 50, bottom: 380, right: 50)))
     }
 
     /// Отступы карты: элементы Google (знак ограничения, спидометр, кнопка «к себе») не уходят под наши панели.
@@ -174,6 +219,7 @@ final class NavigationModel: NSObject, ObservableObject, GMSNavigatorListener, G
         let path = (mapView?.navigator?.routeLegs ?? []).compactMap(\.path).flatMap { path in
             (0..<path.count()).map { path.coordinate(at: $0) }
         }
+        routePath = path
         guard path.count >= 2 else {
             elevation = nil
             return
@@ -201,8 +247,11 @@ final class NavigationModel: NSObject, ObservableObject, GMSNavigatorListener, G
             phase = .failed("Достигнут дневной предел: \(GoogleNav.dailyLimit) маршрутов")
             return
         }
-        guard let waypoint = GMSNavigationWaypoint(
-            location: CLLocationCoordinate2D(latitude: target.lat, longitude: target.lon), title: target.name) else {
+        let waypoints = (stops + [target]).compactMap { point in
+            GMSNavigationWaypoint(location: CLLocationCoordinate2D(latitude: point.lat, longitude: point.lon),
+                                  title: point.name)
+        }
+        guard waypoints.count == stops.count + 1 else {
             phase = .failed("Не удалось задать точку назначения")
             return
         }
@@ -227,7 +276,7 @@ final class NavigationModel: NSObject, ObservableObject, GMSNavigatorListener, G
         mapView.navigator?.remove(self)
         mapView.navigator?.add(self)
         GoogleNav.countRoute()
-        mapView.navigator?.setDestinations([waypoint]) { [weak self] status in
+        mapView.navigator?.setDestinations(waypoints) { [weak self] status in
             guard let self else { return }
             guard status == .OK else {
                 self.phase = .failed(Self.describe(status))
@@ -250,7 +299,7 @@ final class NavigationModel: NSObject, ObservableObject, GMSNavigatorListener, G
     }
 
     private func updateRemaining() {
-        guard let navigator = mapView?.navigator else { return }
+        guard !hasNavInfo, let navigator = mapView?.navigator else { return }
         let meters = navigator.distanceToNextDestination
         let seconds = navigator.timeToNextDestination
         remainingMeters = meters >= 0 && meters < CLLocationDistanceMax ? meters : nil
@@ -329,6 +378,14 @@ final class NavigationModel: NSObject, ObservableObject, GMSNavigatorListener, G
     // MARK: - GMSNavigatorListener
 
     func navigator(_ navigator: GMSNavigator, didArriveAt waypoint: GMSNavigationWaypoint) {
+        // Заезд по пути: едем дальше к следующей точке.
+        if !stops.isEmpty {
+            let name = stops.removeFirst().name
+            _ = navigator.continueToNextDestination()
+            navigator.isGuidanceActive = true
+            Speaker.shared.say("Заезд: \(name). Дальше — \(stops.first?.name ?? target.name).")
+            return
+        }
         phase = .arrived
         step = nil
         nextStep = nil
@@ -356,6 +413,7 @@ final class NavigationModel: NSObject, ObservableObject, GMSNavigatorListener, G
     @objc(navigator:didUpdateNavInfo:)
     func navigator(_ navigator: GMSNavigator, didUpdate navInfo: GMSNavigationNavInfo) {
         isRerouting = navInfo.navState == .rerouting
+        hasNavInfo = true
         guard navInfo.navState == .enroute, let current = navInfo.currentStep else {
             if navInfo.navState != .rerouting { step = nil; nextStep = nil }
             return
@@ -575,6 +633,8 @@ struct CarNavigationView: View {
     @ObservedObject private var radar = RadarWatch.shared
     /// Панель управления (подсказки, ориентация, «Завершить») показывается по касанию карты и сама прячется.
     @State private var panelShown = false
+    @State private var searchShown = false
+    @State private var searchText = ""
     @State private var panelTask: Task<Void, Never>?
     /// Положение (левый верхний угол) и размер окна видео — запоминаются между поездками.
     @AppStorage("pip.x") private var videoX = 12.0
@@ -586,7 +646,7 @@ struct CarNavigationView: View {
     @State private var sizeStart: CGSize?
 
     private let stripHeight: CGFloat = 40
-    private let barHeight: CGFloat = 46
+    private let barHeight: CGFloat = 64
     private let headerHeight: CGFloat = 96
 
     init(target: NavTarget) {
@@ -604,7 +664,7 @@ struct CarNavigationView: View {
     var body: some View {
         GeometryReader { geometry in
             ZStack(alignment: .topLeading) {
-                Color(.systemBackground).ignoresSafeArea()
+                Color.black.ignoresSafeArea()
                 // Карта заканчивается над нижней панелью: машина и знак ограничения не прячутся под ней.
                 GoogleNavigationMap(model: model)
                     .ignoresSafeArea(edges: [.top, .horizontal])
@@ -617,7 +677,8 @@ struct CarNavigationView: View {
                         carChips
                         messages
                         Spacer()
-                        sideButtons
+                        // Кнопки и панель появляются по касанию карты; микрофон остаётся, пока слушает.
+                        if panelShown || voice.isListening || guide.phase != .idle { sideButtons }
                         if panelShown { controlPanel }
                     }
                     .padding(.horizontal, 10)
@@ -645,6 +706,22 @@ struct CarNavigationView: View {
         }
         .onChange(of: radar.cameras) { _, cameras in
             model.showCameras(cameras)
+        }
+        // Голосом: «заедем на заправку Orlen» — варианты на выбор, конечный пункт остаётся.
+        .onChange(of: router.searchRequest?.id) { _, _ in
+            guard let request = router.searchRequest else { return }
+            router.searchRequest = nil
+            searchText = request.query
+            searchShown = true
+        }
+        .sheet(isPresented: $searchShown) {
+            RouteSearchSheet(
+                query: searchText, near: service.liveCoordinate, routePath: model.routePath,
+                onResults: { model.showSearchResults($0) },
+                onStop: { model.addStop(NavTarget(name: $0.name, lat: $0.lat, lon: $0.lon)) },
+                onDestination: { model.reroute(to: NavTarget(name: $0.name, lat: $0.lat, lon: $0.lon)) })
+                .presentationDetents([.medium, .large])
+                .presentationBackgroundInteraction(.enabled(upThrough: .medium))
         }
         .onDisappear {
             model.finish()
@@ -819,6 +896,10 @@ struct CarNavigationView: View {
                             label: "Гид: что интересного рядом") {
                     guide.toggle()
                 }
+                roundButton("magnifyingglass", tint: .white, foreground: .blue, label: "Поиск по карте") {
+                    searchText = ""
+                    searchShown = true
+                }
                 roundButton("location.fill", tint: .white, foreground: .blue, label: "К машине на карте") {
                     model.recenter()
                 }
@@ -843,9 +924,9 @@ struct CarNavigationView: View {
                              action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: icon)
-                .font(.title3.weight(.semibold))
+                .font(.title2.weight(.semibold))
                 .foregroundStyle(foreground)
-                .frame(width: 50, height: 50)
+                .frame(width: 60, height: 60)
                 .background(tint, in: Circle())
                 .shadow(color: .black.opacity(0.25), radius: 4, y: 2)
         }
@@ -857,12 +938,15 @@ struct CarNavigationView: View {
         HStack(spacing: 10) {
             if let seconds = model.remainingSeconds {
                 Text(Date().addingTimeInterval(seconds), style: .time)
-                    .font(.system(size: 22, weight: .bold, design: .rounded).monospacedDigit())
-                Text(CarFormat.duration(seconds))
-                if let meters = model.remainingMeters {
-                    Text("·").foregroundStyle(.secondary)
-                    Text(meters >= 1000 ? "\((meters / 1000).short) км" : "\(Int(meters)) м")
+                    .font(.system(size: 32, weight: .heavy, design: .rounded).monospacedDigit())
+                    .foregroundStyle(Color.green)
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(CarFormat.duration(seconds))
+                    if let meters = model.remainingMeters {
+                        Text(meters >= 1000 ? "\((meters / 1000).short) км" : "\(Int(meters)) м")
+                    }
                 }
+                .font(.headline.monospacedDigit())
             } else {
                 Text(model.target.name).lineLimit(1)
             }
@@ -873,16 +957,18 @@ struct CarNavigationView: View {
                     .accessibilityLabel("Набор высоты впереди \(Self.height(climb.up))")
             }
             Text(speed.map { "\(Int($0.rounded())) км/ч" } ?? "— км/ч")
-                .font(.system(size: 20, weight: .bold, design: .rounded).monospacedDigit())
-                .foregroundStyle(model.speedingPercent != nil ? Color.red : Color.primary)
+                .font(.system(size: 30, weight: .heavy, design: .rounded).monospacedDigit())
+                .foregroundStyle(model.speedingPercent != nil ? Color.red : Color.white)
         }
-        .font(.subheadline.monospacedDigit())
+        .font(.headline.monospacedDigit())
+        .foregroundStyle(.white)
         .lineLimit(1)
         .minimumScaleFactor(0.7)
         .padding(.horizontal, 18)
         .frame(maxWidth: .infinity)
         .frame(height: barHeight)
-        .background(Color(.systemBackground))
+        .background(Color.black)
+        .environment(\.colorScheme, .dark)
         .contentShape(Rectangle())
         .onTapGesture { panelShown ? hidePanel() : revealPanel() }
     }
@@ -905,6 +991,21 @@ struct CarNavigationView: View {
                 }
                 mapMenu
                 Spacer(minLength: 0)
+            }
+            ForEach(model.stops) { stop in
+                HStack(spacing: 8) {
+                    Label("Заезд: \(stop.name)", systemImage: "mappin.circle.fill")
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                    Button {
+                        model.removeStop(stop)
+                        revealPanel()
+                    } label: {
+                        Image(systemName: "xmark.circle.fill").font(.title3).foregroundStyle(.secondary)
+                    }
+                    .accessibilityLabel("Убрать заезд")
+                }
             }
             HStack(spacing: 8) {
                 elevationSummary
@@ -1007,7 +1108,7 @@ struct CarNavigationView: View {
         .accessibilityLabel(label)
     }
 
-    private func revealPanel(seconds: Double = 7) {
+    private func revealPanel(seconds: Double = 10) {
         withAnimation { panelShown = true }
         panelTask?.cancel()
         panelTask = Task {
