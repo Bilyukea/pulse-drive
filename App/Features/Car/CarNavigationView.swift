@@ -78,6 +78,11 @@ final class NavigationModel: NSObject, ObservableObject, GMSNavigatorListener, G
     @Published var isRerouting = false
     /// Касания карты — по ним показывается панель управления.
     @Published var mapTaps = 0
+    /// Профиль высот текущего маршрута; nil — ещё считается или не получен.
+    @Published var elevation: ElevationProfile?
+    private var elevationTask: Task<Void, Never>?
+    /// Тема карты: 0 — авто (по подсказке навигатора: день или ночь), 1 — день, 2 — ночь.
+    private var theme = 0
     private var cameraMarkers: [Int: GMSMarker] = [:]
     @Published private(set) var target: NavTarget
     weak var mapView: GMSMapView?
@@ -146,6 +151,43 @@ final class NavigationModel: NSObject, ObservableObject, GMSNavigatorListener, G
         }
     }
 
+    /// Вид карты: 0 — схема, 1 — спутник, 2 — гибрид, 3 — рельеф; пробки; тема (0 — авто, 1 — день, 2 — ночь).
+    func setMapStyle(type: Int, traffic: Bool, theme: Int) {
+        guard let mapView else { return }
+        let types: [GMSMapViewType] = [.normal, .satellite, .hybrid, .terrain]
+        mapView.mapType = types[min(max(type, 0), 3)]
+        mapView.isTrafficEnabled = traffic
+        self.theme = theme
+        if theme != 0 { mapView.lightingMode = theme == 2 ? .lowLight : .normal }
+    }
+
+    /// Набор и сброс высоты от текущего места до конца маршрута.
+    var climbAhead: (up: Double, down: Double)? {
+        guard let elevation else { return nil }
+        let travelled = max(0, elevation.length - (remainingMeters ?? elevation.length))
+        return elevation.climb(from: travelled)
+    }
+
+    /// Линия маршрута изменилась — пересчитываем профиль высот.
+    private func refreshElevation() {
+        elevationTask?.cancel()
+        let path = (mapView?.navigator?.routeLegs ?? []).compactMap(\.path).flatMap { path in
+            (0..<path.count()).map { path.coordinate(at: $0) }
+        }
+        guard path.count >= 2 else {
+            elevation = nil
+            return
+        }
+        elevationTask = Task { [weak self] in
+            // Маршрут при перестроении приходит несколько раз подряд — ждём, пока успокоится.
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            guard !Task.isCancelled else { return }
+            let profile = await RouteElevation.profile(for: path)
+            guard !Task.isCancelled else { return }
+            await MainActor.run { self?.elevation = profile }
+        }
+    }
+
     /// Ориентация карты: север сверху (вид сверху) или по ходу движения (с наклоном).
     func setNorthUp(_ northUp: Bool) {
         guard let mapView else { return }
@@ -176,7 +218,10 @@ final class NavigationModel: NSObject, ObservableObject, GMSNavigatorListener, G
         mapView.shouldDisplaySpeedLimit = true
         mapView.shouldDisplaySpeedometer = true
         // Сообщения водителей на маршруте: аварии, полиция и мобильные радары, ремонт — значками и подсказками.
-        mapView.isTrafficEnabled = true
+        let defaults = UserDefaults.standard
+        setMapStyle(type: defaults.integer(forKey: "nav.mapType"),
+                    traffic: defaults.object(forKey: "nav.traffic") as? Bool ?? true,
+                    theme: defaults.integer(forKey: "nav.theme"))
         mapView.settings.showsIncidentCards = true
         mapView.navigator?.shouldDisplayPrompts = true
         mapView.navigator?.remove(self)
@@ -194,6 +239,7 @@ final class NavigationModel: NSObject, ObservableObject, GMSNavigatorListener, G
             mapView.cameraMode = .following
             self.phase = .guiding
             self.updateRemaining()
+            self.refreshElevation()
             // Без адаптера поездка в журнал пишется по GPS.
             let service = CarTripService.shared
             if !service.isRecording {
@@ -213,6 +259,7 @@ final class NavigationModel: NSObject, ObservableObject, GMSNavigatorListener, G
 
     /// Выход из навигатора.
     func finish() {
+        elevationTask?.cancel()
         if let navigator = mapView?.navigator {
             navigator.isGuidanceActive = false
             navigator.clearDestinations()
@@ -290,6 +337,15 @@ final class NavigationModel: NSObject, ObservableObject, GMSNavigatorListener, G
 
     func navigator(_ navigator: GMSNavigator, didUpdateRemainingTime time: TimeInterval) {
         updateRemaining()
+    }
+
+    func navigatorDidChangeRoute(_ navigator: GMSNavigator) {
+        refreshElevation()
+    }
+
+    /// Навигатор подсказывает день или ночь (сумерки, тоннель) — в режиме «авто» следуем подсказке.
+    func navigator(_ navigator: GMSNavigator, didChangeSuggestedLightingMode lightingMode: GMSNavigationLightingMode) {
+        if theme == 0 { mapView?.lightingMode = lightingMode }
     }
 
     func navigator(_ navigator: GMSNavigator, didUpdateSpeedingPercentage percentageAboveLimit: CGFloat) {
@@ -510,6 +566,11 @@ struct CarNavigationView: View {
     @AppStorage("nav.northUp") private var northUp = false
     /// Голосовые подсказки: 0 — без звука, 1 — только важные, 2 — все.
     @AppStorage("nav.voice") private var voiceLevel = 2
+    /// Вид карты: 0 — схема, 1 — спутник, 2 — гибрид, 3 — рельеф.
+    @AppStorage("nav.mapType") private var mapType = 0
+    @AppStorage("nav.traffic") private var traffic = true
+    /// Тема карты: 0 — авто, 1 — день, 2 — ночь.
+    @AppStorage("nav.theme") private var theme = 0
     @ObservedObject private var guide = TourGuide.shared
     @ObservedObject private var radar = RadarWatch.shared
     /// Панель управления (подсказки, ориентация, «Завершить») показывается по касанию карты и сама прячется.
@@ -806,6 +867,11 @@ struct CarNavigationView: View {
                 Text(model.target.name).lineLimit(1)
             }
             Spacer(minLength: 0)
+            if let climb = model.climbAhead, climb.up >= 1 {
+                Text("↑\(Self.height(climb.up))")
+                    .foregroundStyle(.secondary)
+                    .accessibilityLabel("Набор высоты впереди \(Self.height(climb.up))")
+            }
             Text(speed.map { "\(Int($0.rounded())) км/ч" } ?? "— км/ч")
                 .font(.system(size: 20, weight: .bold, design: .rounded).monospacedDigit())
                 .foregroundStyle(model.speedingPercent != nil ? Color.red : Color.primary)
@@ -823,36 +889,107 @@ struct CarNavigationView: View {
 
     /// Панель управления: появляется по касанию карты или нижней строки и прячется сама.
     private var controlPanel: some View {
-        HStack(spacing: 8) {
-            panelButton(["speaker.slash.fill", "speaker.badge.exclamationmark.fill", "speaker.wave.2.fill"][voiceLevel],
-                        ["Без звука", "Важные", "Все"][voiceLevel], label: "Голосовые подсказки") {
-                voiceLevel = (voiceLevel + 2) % 3
-                model.setVoice(voiceLevel)
-                revealPanel()
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                panelButton(["speaker.slash.fill", "speaker.badge.exclamationmark.fill", "speaker.wave.2.fill"][voiceLevel],
+                            ["Без звука", "Важные", "Все"][voiceLevel], label: "Голосовые подсказки") {
+                    voiceLevel = (voiceLevel + 2) % 3
+                    model.setVoice(voiceLevel)
+                    revealPanel()
+                }
+                panelButton(northUp ? "location.north.circle.fill" : "location.north.line.fill",
+                            northUp ? "Север" : "По ходу", label: "Ориентация карты") {
+                    northUp.toggle()
+                    model.setNorthUp(northUp)
+                    revealPanel()
+                }
+                mapMenu
+                Spacer(minLength: 0)
             }
-            panelButton(northUp ? "location.north.circle.fill" : "location.north.line.fill",
-                        northUp ? "Север" : "По ходу", label: "Ориентация карты") {
-                northUp.toggle()
-                model.setNorthUp(northUp)
-                revealPanel()
+            HStack(spacing: 8) {
+                elevationSummary
+                Spacer(minLength: 0)
+                Button {
+                    dismiss()
+                } label: {
+                    Text("Завершить")
+                        .font(.headline)
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 16)
+                        .frame(height: 46)
+                        .background(.red, in: Capsule())
+                }
+                .accessibilityLabel("Закончить навигацию")
             }
-            Spacer(minLength: 0)
-            Button {
-                dismiss()
-            } label: {
-                Text("Завершить")
-                    .font(.headline)
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 16)
-                    .frame(height: 46)
-                    .background(.red, in: Capsule())
-            }
-            .accessibilityLabel("Закончить навигацию")
         }
         .padding(10)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
         .shadow(color: .black.opacity(0.2), radius: 8, y: 2)
         .transition(.move(edge: .bottom).combined(with: .opacity))
+    }
+
+    /// Вид карты, пробки и тема.
+    private var mapMenu: some View {
+        Menu {
+            Picker("Вид", selection: Binding(get: { mapType }, set: { mapType = $0; applyMapStyle() })) {
+                Label("Схема", systemImage: "map").tag(0)
+                Label("Спутник", systemImage: "globe.europe.africa.fill").tag(1)
+                Label("Гибрид", systemImage: "square.2.layers.3d").tag(2)
+                Label("Рельеф", systemImage: "mountain.2").tag(3)
+            }
+            Toggle(isOn: Binding(get: { traffic }, set: { traffic = $0; applyMapStyle() })) {
+                Label("Пробки", systemImage: "car.2.fill")
+            }
+            Picker("Тема", selection: Binding(get: { theme }, set: { theme = $0; applyMapStyle() })) {
+                Label("Авто", systemImage: "circle.lefthalf.filled").tag(0)
+                Label("День", systemImage: "sun.max").tag(1)
+                Label("Ночь", systemImage: "moon").tag(2)
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "map.fill")
+                Text("Карта").lineLimit(1)
+            }
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(Color.primary)
+            .padding(.horizontal, 12)
+            .frame(height: 46)
+            .background(Color(.secondarySystemBackground), in: Capsule())
+        }
+        // Пока открыто меню, панель не прячется.
+        .simultaneousGesture(TapGesture().onEnded { revealPanel(seconds: 20) })
+        .accessibilityLabel("Вид карты")
+    }
+
+    private func applyMapStyle() {
+        model.setMapStyle(type: mapType, traffic: traffic, theme: theme)
+        revealPanel()
+    }
+
+    /// Набор и сброс высоты: впереди и по всему маршруту.
+    @ViewBuilder
+    private var elevationSummary: some View {
+        if let profile = model.elevation, let ahead = model.climbAhead {
+            let total = profile.climb()
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Впереди ↑\(Self.height(ahead.up)) ↓\(Self.height(ahead.down))")
+                    .font(.subheadline.weight(.semibold).monospacedDigit())
+                Text("Весь маршрут ↑\(Self.height(total.up)) ↓\(Self.height(total.down))")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
+        } else if model.phase == .guiding {
+            Label("Считаю перепад высот…", systemImage: "mountain.2")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    /// 1234 → «1234 м»
+    private static func height(_ meters: Double) -> String {
+        "\(Int(meters.rounded())) м"
     }
 
     private func panelButton(_ icon: String, _ title: String, label: String, action: @escaping () -> Void) -> some View {
@@ -870,11 +1007,11 @@ struct CarNavigationView: View {
         .accessibilityLabel(label)
     }
 
-    private func revealPanel() {
+    private func revealPanel(seconds: Double = 7) {
         withAnimation { panelShown = true }
         panelTask?.cancel()
         panelTask = Task {
-            try? await Task.sleep(nanoseconds: 7_000_000_000)
+            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
             guard !Task.isCancelled else { return }
             withAnimation { panelShown = false }
         }
