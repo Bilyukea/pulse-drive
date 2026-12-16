@@ -15,11 +15,19 @@ jobs:
       - uses: actions/checkout@v4
       - run: brew install xcodegen
       - run: xcodegen generate
+      - name: Resolve Swift packages (Package.resolved для Xcode Cloud)
+        run: |
+          xcodebuild -resolvePackageDependencies -workspace PulseDrive.xcworkspace -scheme PulseDrive -clonedSourcePackagesDirPath "$RUNNER_TEMP/spm"
+          R=$(find PulseDrive.xcworkspace PulseDrive.xcodeproj -name Package.resolved | head -1)
+          echo "resolved: $R"; cat "$R"
+          mkdir -p PulseDrive.xcworkspace/xcshareddata/swiftpm PulseDrive.xcodeproj/project.xcworkspace/xcshareddata/swiftpm
+          cp "$R" PulseDrive.xcworkspace/xcshareddata/swiftpm/Package.resolved 2>/dev/null || true
+          cp "$R" PulseDrive.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved 2>/dev/null || true
       - name: Commit project
         run: |
           git config user.name "xcodegen-bot"
           git config user.email "xcodegen-bot@users.noreply.github.com"
-          git add -f PulseDrive.xcodeproj Config
+          git add -f PulseDrive.xcodeproj PulseDrive.xcworkspace Config
           if git diff --cached --quiet; then echo "без изменений"; exit 0; fi
           git commit -m "Обновлён PulseDrive.xcodeproj (XcodeGen) [skip ci]"
           git push
