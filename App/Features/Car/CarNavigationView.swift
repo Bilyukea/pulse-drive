@@ -678,15 +678,19 @@ struct CarNavigationView: View {
                         header
                         if let warning = radar.warning { radarBanner(warning) }
                         messages
-                        if gaugesShown {
-                            HStack {
-                                GaugeOverlay()
-                                Spacer(minLength: 0)
+                        // Параметры слева и кнопки справа делят одну высоту — друг друга не выталкивают.
+                        HStack(alignment: .top, spacing: 0) {
+                            if gaugesShown { GaugeOverlay() }
+                            Spacer(minLength: 0)
+                            // Кнопки и панель появляются по касанию карты; микрофон остаётся, пока слушает.
+                            if panelShown || voice.isListening || guide.phase != .idle {
+                                VStack(spacing: 0) {
+                                    Spacer(minLength: 0)
+                                    sideButtons
+                                }
                             }
                         }
-                        Spacer()
-                        // Кнопки и панель появляются по касанию карты; микрофон остаётся, пока слушает.
-                        if panelShown || voice.isListening || guide.phase != .idle { sideButtons }
+                        .frame(maxHeight: .infinity)
                         if panelShown { controlPanel }
                     }
                     .padding(.horizontal, 10)
@@ -880,7 +884,7 @@ struct CarNavigationView: View {
     private var sideButtons: some View {
         HStack {
             Spacer()
-            VStack(spacing: 10) {
+            VStack(spacing: 8) {
                 roundButton(guide.phase == .idle ? "building.columns.fill" : "stop.fill",
                             tint: guide.phase == .idle ? .white : .orange,
                             foreground: guide.phase == .idle ? .orange : .white,
@@ -891,7 +895,7 @@ struct CarNavigationView: View {
                 Image(systemName: "gauge.with.dots.needle.67percent")
                     .font(.title2.weight(.semibold))
                     .foregroundStyle(gaugesShown ? Color.white : Color.purple)
-                    .frame(width: 60, height: 60)
+                    .frame(width: 54, height: 54)
                     .background(gaugesShown ? Color.purple : Color.white, in: Circle())
                     .shadow(color: .black.opacity(0.25), radius: 4, y: 2)
                     .onTapGesture {
@@ -934,7 +938,7 @@ struct CarNavigationView: View {
             Image(systemName: icon)
                 .font(.title2.weight(.semibold))
                 .foregroundStyle(foreground)
-                .frame(width: 60, height: 60)
+                .frame(width: 54, height: 54)
                 .background(tint, in: Circle())
                 .shadow(color: .black.opacity(0.25), radius: 4, y: 2)
         }
