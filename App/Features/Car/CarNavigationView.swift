@@ -59,7 +59,7 @@ struct NavStep: Equatable {
 }
 
 /// Состояние навигации для SwiftUI-оверлея.
-final class NavigationModel: NSObject, ObservableObject, GMSNavigatorListener {
+final class NavigationModel: NSObject, ObservableObject, GMSNavigatorListener, GMSMapViewDelegate {
     enum Phase: Equatable {
         case starting
         case guiding
@@ -76,6 +76,9 @@ final class NavigationModel: NSObject, ObservableObject, GMSNavigatorListener {
     @Published var step: NavStep?
     @Published var nextStep: NavStep?
     @Published var isRerouting = false
+    /// Касания карты — по ним показывается панель управления.
+    @Published var mapTaps = 0
+    private var cameraMarkers: [Int: GMSMarker] = [:]
     @Published private(set) var target: NavTarget
     weak var mapView: GMSMapView?
     /// Запись поездки начата навигатором (адаптера не было) — закончим её при выходе.
@@ -89,6 +92,7 @@ final class NavigationModel: NSObject, ObservableObject, GMSNavigatorListener {
     /// Карта создана: условия Google, затем маршрут.
     func attach(_ mapView: GMSMapView) {
         self.mapView = mapView
+        mapView.delegate = self
         GMSNavigationServices.showTermsAndConditionsDialogIfNeeded(withCompanyName: "Pulse Drive") { [weak self] accepted in
             guard let self else { return }
             guard accepted else {
@@ -117,6 +121,29 @@ final class NavigationModel: NSObject, ObservableObject, GMSNavigatorListener {
     /// Вернуть камеру к машине.
     func recenter() {
         mapView?.cameraMode = .following
+    }
+
+    /// Голосовые подсказки Google: 0 — без звука, 1 — только важные (пробки, аварии, радары), 2 — все.
+    func setVoice(_ level: Int) {
+        let modes: [GMSNavigationVoiceGuidance] = [.silent, .alertsOnly, .alertsAndGuidance]
+        mapView?.navigator?.voiceGuidance = modes[min(max(level, 0), 2)]
+    }
+
+    /// Стационарные камеры контроля скорости — метками на карте.
+    func showCameras(_ cameras: [SpeedCamera]) {
+        guard let mapView else { return }
+        let ids = Set(cameras.map(\.id))
+        for (id, marker) in cameraMarkers where !ids.contains(id) {
+            marker.map = nil
+            cameraMarkers[id] = nil
+        }
+        for camera in cameras where cameraMarkers[camera.id] == nil {
+            let marker = GMSMarker(position: CLLocationCoordinate2D(latitude: camera.lat, longitude: camera.lon))
+            marker.title = camera.limit.map { "Камера · \($0)" } ?? "Камера контроля скорости"
+            marker.icon = GMSMarker.markerImage(with: .systemOrange)
+            marker.map = mapView
+            cameraMarkers[camera.id] = marker
+        }
     }
 
     /// Ориентация карты: север сверху (вид сверху) или по ходу движения (с наклоном).
@@ -148,6 +175,10 @@ final class NavigationModel: NSObject, ObservableObject, GMSNavigatorListener {
         mapView.settings.compassButton = false
         mapView.shouldDisplaySpeedLimit = true
         mapView.shouldDisplaySpeedometer = true
+        // Сообщения водителей на маршруте: аварии, полиция и мобильные радары, ремонт — значками и подсказками.
+        mapView.isTrafficEnabled = true
+        mapView.settings.showsIncidentCards = true
+        mapView.navigator?.shouldDisplayPrompts = true
         mapView.navigator?.remove(self)
         mapView.navigator?.add(self)
         GoogleNav.countRoute()
@@ -158,7 +189,7 @@ final class NavigationModel: NSObject, ObservableObject, GMSNavigatorListener {
                 return
             }
             mapView.navigator?.isGuidanceActive = true
-            mapView.navigator?.voiceGuidance = .alertsAndGuidance
+            self.setVoice(UserDefaults.standard.object(forKey: "nav.voice") as? Int ?? 2)
             mapView.followingPerspective = UserDefaults.standard.bool(forKey: "nav.northUp") ? .topDownNorthUp : .tilted
             mapView.cameraMode = .following
             self.phase = .guiding
@@ -240,6 +271,12 @@ final class NavigationModel: NSObject, ObservableObject, GMSNavigatorListener {
             road = "\(info.roundaboutTurnNumber)-й съезд" + (road.isEmpty ? "" : " · \(road)")
         }
         return NavStep(icon: icon(for: info.maneuver), meters: meters, road: road, instruction: info.fullInstructionText)
+    }
+
+    // MARK: - GMSMapViewDelegate
+
+    func mapView(_ mapView: GMSMapView, didTapAt coordinate: CLLocationCoordinate2D) {
+        mapTaps += 1
     }
 
     // MARK: - GMSNavigatorListener
@@ -471,6 +508,13 @@ struct CarNavigationView: View {
     /// Режим «поиск»: страница YouTube на весь экран. Иначе «просмотр»: окно только с роликом.
     @State private var videoFull = true
     @AppStorage("nav.northUp") private var northUp = false
+    /// Голосовые подсказки: 0 — без звука, 1 — только важные, 2 — все.
+    @AppStorage("nav.voice") private var voiceLevel = 2
+    @ObservedObject private var guide = TourGuide.shared
+    @ObservedObject private var radar = RadarWatch.shared
+    /// Панель управления (подсказки, ориентация, «Завершить») показывается по касанию карты и сама прячется.
+    @State private var panelShown = false
+    @State private var panelTask: Task<Void, Never>?
     /// Положение (левый верхний угол) и размер окна видео — запоминаются между поездками.
     @AppStorage("pip.x") private var videoX = 12.0
     @AppStorage("pip.y") private var videoY = 112.0
@@ -481,7 +525,7 @@ struct CarNavigationView: View {
     @State private var sizeStart: CGSize?
 
     private let stripHeight: CGFloat = 40
-    private let barHeight: CGFloat = 78
+    private let barHeight: CGFloat = 46
     private let headerHeight: CGFloat = 96
 
     init(target: NavTarget) {
@@ -508,14 +552,16 @@ struct CarNavigationView: View {
                 VStack(spacing: 0) {
                     VStack(spacing: 8) {
                         header
+                        if let warning = radar.warning { radarBanner(warning) }
                         carChips
                         messages
                         Spacer()
                         sideButtons
+                        if panelShown { controlPanel }
                     }
                     .padding(.horizontal, 10)
                     .padding(.bottom, 10)
-                    bottomBar
+                    infoBar
                 }
 
                 if showVideo {
@@ -530,10 +576,22 @@ struct CarNavigationView: View {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
                 model.setPadding(top: headerHeight + 8, bottom: 0)
             }
+            radar.start()
+            revealPanel()
+        }
+        .onChange(of: model.mapTaps) { _, _ in
+            panelShown ? hidePanel() : revealPanel()
+        }
+        .onChange(of: radar.cameras) { _, cameras in
+            model.showCameras(cameras)
         }
         .onDisappear {
             model.finish()
             voice.stop()
+            radar.stop()
+            guide.stop()
+            Speaker.shared.stop()
+            panelTask?.cancel()
             browser.pause()
             service.stopMonitoring()
             UIApplication.shared.isIdleTimerDisabled = false
@@ -661,7 +719,21 @@ struct CarNavigationView: View {
     }
 
     private var messages: some View {
-        VoiceStatusBanner()
+        VStack(spacing: 6) {
+            VoiceStatusBanner()
+            GuideBanner()
+        }
+    }
+
+    /// Впереди стационарная камера контроля скорости.
+    private func radarBanner(_ text: String) -> some View {
+        Label(text, systemImage: "camera.fill")
+            .font(.headline)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 9)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.orange, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .foregroundStyle(.black)
     }
 
     private func chip(_ value: String, _ unit: String) -> some View {
@@ -680,11 +752,11 @@ struct CarNavigationView: View {
         HStack {
             Spacer()
             VStack(spacing: 10) {
-                roundButton(northUp ? "location.north.circle.fill" : "location.north.line.fill",
-                            tint: .white, foreground: northUp ? .red : .blue,
-                            label: northUp ? "Карта: север сверху" : "Карта: по ходу движения") {
-                    northUp.toggle()
-                    model.setNorthUp(northUp)
+                roundButton(guide.phase == .idle ? "building.columns.fill" : "stop.fill",
+                            tint: guide.phase == .idle ? .white : .orange,
+                            foreground: guide.phase == .idle ? .orange : .white,
+                            label: "Гид: что интересного рядом") {
+                    guide.toggle()
                 }
                 roundButton("location.fill", tint: .white, foreground: .blue, label: "К машине на карте") {
                     model.recenter()
@@ -719,26 +791,50 @@ struct CarNavigationView: View {
         .accessibilityLabel(label)
     }
 
-    private var bottomBar: some View {
-        HStack(spacing: 14) {
-            VStack(alignment: .leading, spacing: 2) {
-                if let seconds = model.remainingSeconds {
-                    Text(Date().addingTimeInterval(seconds), style: .time)
-                        .font(.system(size: 28, weight: .bold, design: .rounded).monospacedDigit())
-                    HStack(spacing: 6) {
-                        Text(CarFormat.duration(seconds))
-                        if let meters = model.remainingMeters {
-                            Text("·")
-                            Text(meters >= 1000 ? "\((meters / 1000).short) км" : "\(Int(meters)) м")
-                        }
-                    }
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                } else {
-                    Text(model.target.name)
-                        .font(.headline)
-                        .lineLimit(2)
+    /// Узкая строка под картой: прибытие, время в пути, остаток пути, скорость. Видна всегда.
+    private var infoBar: some View {
+        HStack(spacing: 10) {
+            if let seconds = model.remainingSeconds {
+                Text(Date().addingTimeInterval(seconds), style: .time)
+                    .font(.system(size: 22, weight: .bold, design: .rounded).monospacedDigit())
+                Text(CarFormat.duration(seconds))
+                if let meters = model.remainingMeters {
+                    Text("·").foregroundStyle(.secondary)
+                    Text(meters >= 1000 ? "\((meters / 1000).short) км" : "\(Int(meters)) м")
                 }
+            } else {
+                Text(model.target.name).lineLimit(1)
+            }
+            Spacer(minLength: 0)
+            Text(speed.map { "\(Int($0.rounded())) км/ч" } ?? "— км/ч")
+                .font(.system(size: 20, weight: .bold, design: .rounded).monospacedDigit())
+                .foregroundStyle(model.speedingPercent != nil ? Color.red : Color.primary)
+        }
+        .font(.subheadline.monospacedDigit())
+        .lineLimit(1)
+        .minimumScaleFactor(0.7)
+        .padding(.horizontal, 18)
+        .frame(maxWidth: .infinity)
+        .frame(height: barHeight)
+        .background(Color(.systemBackground))
+        .contentShape(Rectangle())
+        .onTapGesture { panelShown ? hidePanel() : revealPanel() }
+    }
+
+    /// Панель управления: появляется по касанию карты или нижней строки и прячется сама.
+    private var controlPanel: some View {
+        HStack(spacing: 8) {
+            panelButton(["speaker.slash.fill", "speaker.badge.exclamationmark.fill", "speaker.wave.2.fill"][voiceLevel],
+                        ["Без звука", "Важные", "Все"][voiceLevel], label: "Голосовые подсказки") {
+                voiceLevel = (voiceLevel + 2) % 3
+                model.setVoice(voiceLevel)
+                revealPanel()
+            }
+            panelButton(northUp ? "location.north.circle.fill" : "location.north.line.fill",
+                        northUp ? "Север" : "По ходу", label: "Ориентация карты") {
+                northUp.toggle()
+                model.setNorthUp(northUp)
+                revealPanel()
             }
             Spacer(minLength: 0)
             Button {
@@ -747,16 +843,46 @@ struct CarNavigationView: View {
                 Text("Завершить")
                     .font(.headline)
                     .foregroundStyle(.white)
-                    .padding(.horizontal, 18)
-                    .padding(.vertical, 12)
+                    .padding(.horizontal, 16)
+                    .frame(height: 46)
                     .background(.red, in: Capsule())
             }
             .accessibilityLabel("Закончить навигацию")
         }
-        .padding(.horizontal, 20)
-        .frame(maxWidth: .infinity)
-        .frame(height: barHeight)
-        .background(Color(.systemBackground))
+        .padding(10)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .shadow(color: .black.opacity(0.2), radius: 8, y: 2)
+        .transition(.move(edge: .bottom).combined(with: .opacity))
+    }
+
+    private func panelButton(_ icon: String, _ title: String, label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Image(systemName: icon)
+                Text(title).lineLimit(1)
+            }
+            .font(.subheadline.weight(.semibold))
+            .padding(.horizontal, 12)
+            .frame(height: 46)
+            .background(Color(.secondarySystemBackground), in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+    }
+
+    private func revealPanel() {
+        withAnimation { panelShown = true }
+        panelTask?.cancel()
+        panelTask = Task {
+            try? await Task.sleep(nanoseconds: 7_000_000_000)
+            guard !Task.isCancelled else { return }
+            withAnimation { panelShown = false }
+        }
+    }
+
+    private func hidePanel() {
+        panelTask?.cancel()
+        withAnimation { panelShown = false }
     }
 
     // MARK: - Видео

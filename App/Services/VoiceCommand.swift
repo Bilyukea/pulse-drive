@@ -15,6 +15,35 @@ enum ClaudeAPI {
 
     /// Быстрая и дешёвая модель: на разбор одной фразы — доли цента.
     static let model = "claude-haiku-5-5"
+
+    /// Запрос к Claude с обязательным вызовом одного «инструмента»: ответ приходит готовой структурой.
+    static func callTool(model: String, system: String, user: String, history: [[String: String]] = [],
+                         tool: String, description: String, schema: [String: Any],
+                         maxTokens: Int, timeout: TimeInterval) async throws -> [String: Any] {
+        let body: [String: Any] = [
+            "model": model,
+            "max_tokens": maxTokens,
+            "system": system,
+            "tools": [["name": tool, "description": description, "input_schema": schema]],
+            "tool_choice": ["type": "tool", "name": tool],
+            "messages": history + [["role": "user", "content": user]],
+        ]
+        var request = URLRequest(url: URL(string: "https://api.anthropic.com/v1/messages")!)
+        request.httpMethod = "POST"
+        request.timeoutInterval = timeout
+        request.setValue(apiKey, forHTTPHeaderField: "x-api-key")
+        request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
+        request.setValue("application/json", forHTTPHeaderField: "content-type")
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
+        guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let content = json["content"] as? [[String: Any]],
+              let input = content.first(where: { $0["type"] as? String == "tool_use" })?["input"] as? [String: Any] else {
+            throw URLError(.cannotParseResponse)
+        }
+        return input
+    }
 }
 
 /// Что сказал водитель, в виде команды.
@@ -26,6 +55,9 @@ struct VoiceCommand: Decodable, Equatable {
         case closeVideo = "close_video"
         case saveParking = "save_parking"
         case toParking = "to_parking"
+        case guide
+        case quiet
+        case chat
         case unknown
     }
 
@@ -42,10 +74,11 @@ struct VoiceCommand: Decodable, Equatable {
 enum CommandParser {
     /// `polish` — та же фраза, распознанная польским распознавателем (для названий улиц и мест).
     static func parse(_ text: String, polish: String = "", savedPlaces: [String], navigating: Bool,
-                      near: CLLocationCoordinate2D? = nil) async -> (VoiceCommand, viaClaude: Bool) {
+                      near: CLLocationCoordinate2D? = nil,
+                      history: [[String: String]] = []) async -> (VoiceCommand, viaClaude: Bool) {
         if ClaudeAPI.isAvailable,
            let command = try? await askClaude(text, polish: polish, savedPlaces: savedPlaces,
-                                              navigating: navigating, near: near) {
+                                              navigating: navigating, near: near, history: history) {
             return (command, true)
         }
         return (local(text), false)
@@ -64,15 +97,16 @@ enum CommandParser {
     // MARK: Claude
 
     private static func askClaude(_ text: String, polish: String, savedPlaces: [String], navigating: Bool,
-                                  near: CLLocationCoordinate2D?) async throws -> VoiceCommand {
+                                  near: CLLocationCoordinate2D?,
+                                  history: [[String: String]] = []) async throws -> VoiceCommand {
         let places = savedPlaces.isEmpty ? "нет" : savedPlaces.map { "«\($0)»" }.joined(separator: ", ")
         let position = near.map { String(format: "Водитель сейчас около координат %.4f, %.4f.", $0.latitude, $0.longitude) } ?? ""
         let heard = polish.isEmpty
             ? text
             : "Русский распознаватель: «\(text)»\nПольский распознаватель: «\(polish)»"
         let system = """
-        Ты разбираешь голосовые команды водителя в автомобильном приложении Pulse Drive (Польша, язык обычно русский, \
-        названия мест бывают польскими). Текст получен распознаванием речи и может содержать ошибки — восстанавливай смысл.
+        Ты — Claude, голосовой помощник водителя в автомобильном приложении Pulse Drive (Польша, язык обычно русский, \
+        названия мест бывают польскими). Ты выполняешь команды приложению и отвечаешь на любые вопросы водителя. Текст получен распознаванием речи и может содержать ошибки — восстанавливай смысл.
         Одну и ту же фразу могут прислать в двух расшифровках — русским и польским распознавателем. Смысл команды \
         бери из русской, а названия улиц, мест и адреса — из польской, в польском написании: русский распознаватель \
         подгоняет их под русские слова (например, «Бронницкая 74» вместо «Prądnicka 74»). Если обе расшифровки \
@@ -88,14 +122,22 @@ enum CommandParser {
         - close_video — закрыть видео.
         - save_parking — запомнить, где оставлена машина.
         - to_parking — маршрут к оставленной машине.
-        - unknown — всё остальное.
-        reply — очень короткое подтверждение по-русски («Едем домой», «Ищу Orlen»).
+        - guide — рассказать об интересных местах рядом (достопримечательности, история, природа, инженерные объекты).
+        - quiet — замолчать: прервать рассказ или ответ.
+        - chat — любой другой вопрос или разговор, не команда приложению: ответь сам в поле reply.
+        - unknown — фразу невозможно разобрать.
+        reply — для команд очень короткое подтверждение по-русски («Едем домой», «Ищу Orlen»). Для chat — сам ответ: \
+        по-русски, по делу, обычно два-четыре предложения и не больше ста слов. Его прочитает вслух синтезатор речи, \
+        поэтому без списков, разметки, скобок и сокращений; числа пиши так, чтобы их было удобно слушать. \
+        Если не знаешь или данные могли устареть (новости, погода, пробки) — честно скажи об этом.
+        Сейчас \(Date().formatted(date: .long, time: .shortened)).
         """
         let schema: [String: Any] = [
             "type": "object",
             "properties": [
                 "action": ["type": "string", "enum": ["navigate", "stop_navigation", "youtube", "close_video",
-                                                      "save_parking", "to_parking", "unknown"]],
+                                                      "save_parking", "to_parking", "guide", "quiet", "chat",
+                                                      "unknown"]],
                 "destination": ["type": "string"],
                 "query": ["type": "string"],
                 "reply": ["type": "string"],
@@ -104,15 +146,15 @@ enum CommandParser {
         ]
         let body: [String: Any] = [
             "model": ClaudeAPI.model,
-            "max_tokens": 300,
+            "max_tokens": 700,
             "system": system,
             "tools": [["name": "command", "description": "Команда водителя", "input_schema": schema]],
             "tool_choice": ["type": "tool", "name": "command"],
-            "messages": [["role": "user", "content": heard]],
+            "messages": history + [["role": "user", "content": heard]],
         ]
         var request = URLRequest(url: URL(string: "https://api.anthropic.com/v1/messages")!)
         request.httpMethod = "POST"
-        request.timeoutInterval = 8
+        request.timeoutInterval = 12
         request.setValue(ClaudeAPI.apiKey, forHTTPHeaderField: "x-api-key")
         request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
         request.setValue("application/json", forHTTPHeaderField: "content-type")
@@ -158,6 +200,12 @@ enum CommandParser {
             query = query.trimmingCharacters(in: .whitespaces)
             return VoiceCommand(action: .youtube, query: query.isEmpty ? nil : query, reply: "Открываю YouTube")
         }
+        if has(["интересн", "экскурс", "достопримечат", "что рядом", "расскажи о мест"]) {
+            return VoiceCommand(action: .guide, reply: "Ищу интересное рядом")
+        }
+        if has(["замолчи", "хватит", "тихо", "помолчи"]) {
+            return VoiceCommand(action: .quiet, reply: "Молчу")
+        }
         if has(["стоп", "закончи навигацию", "отмени маршрут", "отмена маршрута", "заверши маршрут"]) {
             return VoiceCommand(action: .stopNavigation, reply: "Навигация закончена")
         }
@@ -184,6 +232,9 @@ final class VoiceCommander: ObservableObject {
     let voice = VoiceSearch()
     private var relay: AnyCancellable?
     private var clearTask: Task<Void, Never>?
+    /// Последние реплики разговора с Claude — чтобы работали уточняющие вопросы.
+    private var history: [[String: String]] = []
+    private var historyDate = Date.distantPast
 
     private init() {
         // Распознанный на лету текст тоже показываем.
@@ -198,6 +249,9 @@ final class VoiceCommander: ObservableObject {
     /// Начать слушать; `delay` — дать приложению открыться, если запуск из Siri или кнопки действия.
     func listen(after delay: TimeInterval = 0) {
         guard !voice.isListening else { return }
+        // Микрофон важнее: прерываем ответ или рассказ.
+        Speaker.shared.stop()
+        TourGuide.shared.stop()
         Task {
             if delay > 0 { try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000)) }
             show(nil)
@@ -226,10 +280,19 @@ final class VoiceCommander: ObservableObject {
     private func handle(_ text: String, polish: String) async {
         phase = .thinking(text)
         let router = AppRouter.shared
+        // Разговор старше десяти минут — начинаем заново.
+        if Date().timeIntervalSince(historyDate) > 600 { history = [] }
         let (command, viaClaude) = await CommandParser.parse(
             text, polish: polish, savedPlaces: placeNames(), navigating: router.navTarget != nil,
-            near: CarTripService.shared.liveCoordinate)
+            near: CarTripService.shared.liveCoordinate, history: history)
         phase = .idle
+        if viaClaude {
+            history.append(["role": "user", "content": text])
+            let said = command.reply ?? ""
+            history.append(["role": "assistant", "content": said.isEmpty ? command.action.rawValue : said])
+            history = Array(history.suffix(8))
+            historyDate = Date()
+        }
         let suffix = viaClaude || !ClaudeAPI.isAvailable ? "" : " (Claude недоступен, простой разбор)"
 
         switch command.action {
@@ -283,6 +346,21 @@ final class VoiceCommander: ObservableObject {
             router.navigate(name: "Машина", lat: spot.lat, lon: spot.lon)
             show("Едем к машине" + suffix)
 
+        case .guide:
+            show((command.reply ?? "Ищу интересное рядом") + suffix)
+            TourGuide.shared.tell()
+
+        case .quiet:
+            Speaker.shared.stop()
+            TourGuide.shared.stop()
+
+        case .chat:
+            guard let reply = command.reply, !reply.isEmpty else {
+                return show("Не поняла: «\(text)»", error: true)
+            }
+            show(reply, seconds: 25)
+            Speaker.shared.say(reply)
+
         case .unknown:
             show("Не поняла: «\(text)»", error: true)
         }
@@ -293,13 +371,13 @@ final class VoiceCommander: ObservableObject {
         return ((try? context.fetch(FetchDescriptor<SavedPlace>())) ?? []).map(\.name)
     }
 
-    private func show(_ text: String?, error: Bool = false) {
+    private func show(_ text: String?, error: Bool = false, seconds: Double = 6) {
         message = text
         isError = error
         clearTask?.cancel()
         guard text != nil else { return }
         clearTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 6_000_000_000)
+            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
             guard !Task.isCancelled else { return }
             self?.message = nil
         }

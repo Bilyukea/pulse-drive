@@ -1,0 +1,140 @@
+import Foundation
+import Combine
+import CoreLocation
+
+/// Стационарная камера контроля скорости (данные OpenStreetMap).
+struct SpeedCamera: Identifiable, Equatable {
+    let id: Int
+    let lat: Double
+    let lon: Double
+    /// Ограничение у камеры, если указано на карте.
+    let limit: String?
+}
+
+/// Предупреждает о стационарных камерах контроля скорости впереди: плашкой и голосом.
+/// Камеры берутся из OpenStreetMap (© участники OpenStreetMap) вокруг машины и обновляются по мере движения.
+/// Мобильные радары и аварии показывает сам навигатор Google (сообщения водителей).
+final class RadarWatch: ObservableObject {
+    static let shared = RadarWatch()
+
+    @Published private(set) var cameras: [SpeedCamera] = []
+    /// «Камера через 350 м · 50» — пока камера впереди; nil — камер рядом нет.
+    @Published private(set) var warning: String?
+
+    private var watch: AnyCancellable?
+    private var fetchedAt: CLLocation?
+    private var fetching = false
+    /// Когда о камере уже сказано вслух — чтобы не повторять.
+    private var announced: [Int: Date] = [:]
+
+    private init() {}
+
+    /// Навигатор открыт — следим за камерами.
+    func start() {
+        guard watch == nil else { return }
+        watch = CarTripService.shared.$liveCoordinate
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] coordinate in
+                guard let coordinate else { return }
+                self?.moved(to: coordinate)
+            }
+    }
+
+    func stop() {
+        watch = nil
+        warning = nil
+    }
+
+    private func moved(to coordinate: CLLocationCoordinate2D) {
+        let here = CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude)
+        if !fetching, fetchedAt.map({ $0.distance(from: here) > 4000 }) ?? true {
+            fetch(around: here)
+        }
+        check(from: here)
+    }
+
+    // MARK: Камеры из OpenStreetMap
+
+    private func fetch(around here: CLLocation) {
+        fetching = true
+        let query = String(format: "[out:json][timeout:15];node[\"highway\"=\"speed_camera\"](around:12000,%.5f,%.5f);out body;",
+                           here.coordinate.latitude, here.coordinate.longitude)
+        var components = URLComponents(string: "https://overpass-api.de/api/interpreter")!
+        components.queryItems = [URLQueryItem(name: "data", value: query)]
+        guard let url = components.url else {
+            fetching = false
+            return
+        }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 20
+        request.setValue("PulseDrive/1.4 (personal iOS app)", forHTTPHeaderField: "User-Agent")
+        URLSession.shared.dataTask(with: request) { [weak self] data, _, _ in
+            var found: [SpeedCamera]?
+            if let data, let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let elements = json["elements"] as? [[String: Any]] {
+                found = elements.compactMap { element -> SpeedCamera? in
+                    guard let id = element["id"] as? Int, let lat = element["lat"] as? Double,
+                          let lon = element["lon"] as? Double else { return nil }
+                    let tags = element["tags"] as? [String: Any]
+                    return SpeedCamera(id: id, lat: lat, lon: lon, limit: tags?["maxspeed"] as? String)
+                }
+            }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.fetching = false
+                // При ошибке сети оставляем прежний список и пробуем снова при следующем сдвиге.
+                if let found {
+                    self.cameras = found
+                    self.fetchedAt = here
+                }
+            }
+        }
+        .resume()
+    }
+
+    // MARK: Предупреждение
+
+    private func check(from here: CLLocation) {
+        let service = CarTripService.shared
+        let speed = service.liveSpeed ?? service.liveGPSSpeed ?? 0
+        guard speed >= 10, let course = service.liveCourse else {
+            warning = nil
+            return
+        }
+        // Предупреждаем примерно за 25 секунд хода, но не ближе 400 м и не дальше 1200 м.
+        let lookahead = max(400, min(1200, speed / 3.6 * 25))
+        var nearest: (camera: SpeedCamera, meters: Double)?
+        for camera in cameras {
+            let meters = here.distance(from: CLLocation(latitude: camera.lat, longitude: camera.lon))
+            guard meters <= lookahead, meters < nearest?.meters ?? .infinity else { continue }
+            // Только камеры по ходу движения: в секторе ±30° от курса.
+            let bearing = Self.bearing(from: here.coordinate, toLat: camera.lat, lon: camera.lon)
+            let off = abs((bearing - course + 540).truncatingRemainder(dividingBy: 360) - 180)
+            guard off <= 30 || meters < 60 else { continue }
+            nearest = (camera, meters)
+        }
+        guard let nearest else {
+            warning = nil
+            return
+        }
+        let rounded = max(50, Int((nearest.meters / 50).rounded()) * 50)
+        var text = "Камера через \(rounded) м"
+        if let limit = nearest.camera.limit { text += " · \(limit)" }
+        warning = text
+        let last = announced[nearest.camera.id] ?? .distantPast
+        if Date().timeIntervalSince(last) > 300 {
+            announced[nearest.camera.id] = Date()
+            var phrase = "Впереди камера контроля скорости, через \(rounded) метров"
+            if let limit = nearest.camera.limit, Int(limit) != nil { phrase += ". Ограничение \(limit)" }
+            Speaker.shared.say(phrase)
+        }
+    }
+
+    private static func bearing(from: CLLocationCoordinate2D, toLat: Double, lon toLon: Double) -> Double {
+        let lat1 = from.latitude * .pi / 180, lat2 = toLat * .pi / 180
+        let delta = (toLon - from.longitude) * .pi / 180
+        let y = sin(delta) * cos(lat2)
+        let x = cos(lat1) * sin(lat2) - sin(lat1) * cos(lat2) * cos(delta)
+        return (atan2(y, x) * 180 / .pi + 360).truncatingRemainder(dividingBy: 360)
+    }
+}

@@ -32,6 +32,9 @@ final class AppRouter: ObservableObject {
 /// Фразу одновременно слушают два распознавателя — русский и польский: команда обычно звучит по-русски,
 /// а названия улиц — по-польски, и русский распознаватель их коверкает («Prądnicka» → «Бронницкая»).
 final class VoiceSearch: NSObject, ObservableObject {
+    /// Идёт запись с микрофона (в любом экземпляре) — другим нельзя менять звуковую сессию.
+    static var recording = false
+
     @Published private(set) var isListening = false
     @Published private(set) var transcript = ""
     /// Та же фраза глазами польского распознавателя; пусто, если он недоступен.
@@ -124,6 +127,7 @@ final class VoiceSearch: NSObject, ObservableObject {
             return
         }
         isListening = true
+        Self.recording = true
         task = recognizer.recognitionTask(with: request) { [weak self] result, error in
             DispatchQueue.main.async {
                 guard let self else { return }
@@ -161,6 +165,7 @@ final class VoiceSearch: NSObject, ObservableObject {
     private func finish() {
         guard isListening else { return }
         isListening = false
+        Self.recording = false
         silenceTimer?.invalidate()
         engine.stop()
         engine.inputNode.removeTap(onBus: 0)

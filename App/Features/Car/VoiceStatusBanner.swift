@@ -30,3 +30,21 @@ struct VoiceStatusBanner: View {
             .foregroundStyle(.white)
     }
 }
+
+/// Плашка гида: «Ищу интересное…», о чём идёт рассказ. Касание останавливает рассказ.
+struct GuideBanner: View {
+    @ObservedObject private var guide = TourGuide.shared
+
+    var body: some View {
+        if let message = guide.message {
+            Label(message, systemImage: guide.isError ? "exclamationmark.circle" : "building.columns.fill")
+                .font(.subheadline)
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background((guide.isError ? Color.orange : Color.brown).opacity(0.92),
+                            in: RoundedRectangle(cornerRadius: 10))
+                .foregroundStyle(.white)
+                .onTapGesture { guide.stop() }
+        }
+    }
+}
