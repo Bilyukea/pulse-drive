@@ -1,0 +1,25 @@
+# Генерирует PulseDrive.xcodeproj из project.yml и кладёт его в репозиторий,
+# чтобы проект можно было открыть в Xcode и подключить Xcode Cloud без XcodeGen на Mac.
+name: Xcode project
+on:
+  push:
+    branches: [main]
+    paths: [project.yml, .github/workflows/xcodeproj.yml]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  generate:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew install xcodegen
+      - run: xcodegen generate
+      - name: Commit project
+        run: |
+          git config user.name "xcodegen-bot"
+          git config user.email "xcodegen-bot@users.noreply.github.com"
+          git add -f PulseDrive.xcodeproj Config
+          if git diff --cached --quiet; then echo "без изменений"; exit 0; fi
+          git commit -m "Обновлён PulseDrive.xcodeproj (XcodeGen) [skip ci]"
+          git push

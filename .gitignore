@@ -1,5 +1,6 @@
 # Проект генерируется XcodeGen из project.yml
-*.xcodeproj
+# *.xcodeproj хранится в git — его генерирует GitHub Actions
+xcuserdata/
 build/
 DerivedData/
 Payload/
@@ -7,4 +8,4 @@ Payload/
 build.log
 .DS_Store
 xcuserdata/
-Config/
+# Config/ тоже хранится (Info.plist от XcodeGen)
