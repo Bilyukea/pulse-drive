@@ -379,6 +379,7 @@ struct CarSettingsView: View {
 
     @ViewBuilder
     private var voiceSection: some View {
+        if AppVariant.newInterface { VoiceProvidersSection() }
         Section {
             Label(ClaudeAPI.isAvailable ? "Разбор команд: Claude" : "Разбор команд: простые правила (нет ключа Claude)",
                   systemImage: ClaudeAPI.isAvailable ? "sparkles" : "text.magnifyingglass")

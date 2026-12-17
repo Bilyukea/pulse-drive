@@ -67,6 +67,14 @@ final class VoiceSearch: NSObject, ObservableObject {
     /// Та же фраза глазами польского распознавателя; пусто, если он недоступен.
     private(set) var polishTranscript = ""
     @Published private(set) var problem: String?
+    /// Фраза записана и отправлена в облачное распознавание (Lab), ждём ответ.
+    @Published private(set) var isRecognizing = false
+    /// Чем распознана последняя фраза: «Google Cloud», «OpenAI» или «Apple».
+    private(set) var lastEngine = "Apple"
+    /// Последняя ошибка облачного распознавания (для экрана «Голос»).
+    private(set) var cloudProblem: String?
+    /// Запись фразы для облачного распознавания; nil — облако не используется.
+    private var recorder: CommandAudioRecorder?
 
     private let engine = AVAudioEngine()
     private var request: SFSpeechAudioBufferRecognitionRequest?
@@ -85,7 +93,7 @@ final class VoiceSearch: NSObject, ObservableObject {
 
     /// Слушать фразу; `done` получает распознанный текст после паузы в речи.
     func start(hints: [String] = [], done: @escaping (String) -> Void) {
-        guard !isListening else { return }
+        guard !isListening, !isRecognizing else { return }
         self.hints = hints
         onFinish = done
         problem = nil
@@ -145,10 +153,15 @@ final class VoiceSearch: NSObject, ObservableObject {
         polishRequest = polish
         let input = engine.inputNode
         let format = input.outputFormat(forBus: 0)
+        // Lab: та же фраза пишется для облачного распознавания (Google или OpenAI); Apple остаётся для
+        // живого текста на экране и для определения конца фразы.
+        let recorder = VoiceSettings.cloudRecognitionReady ? CommandAudioRecorder(input: format) : nil
+        self.recorder = recorder
         input.removeTap(onBus: 0)
         input.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
             request.append(buffer)
             polish?.append(buffer)
+            recorder?.append(buffer)
         }
         engine.prepare()
         do {
@@ -223,7 +236,59 @@ final class VoiceSearch: NSObject, ObservableObject {
         let text = transcript.trimmingCharacters(in: .whitespaces)
         let callback = onFinish
         onFinish = nil
+        let audio = recorder?.audio ?? Data()
+        recorder = nil
+        lastEngine = "Apple"
+        // Меньше полусекунды звука или ни один распознаватель ничего не услышал — нечего отправлять.
+        let heard = !text.isEmpty || !polishTranscript.isEmpty
+        if let callback, heard, audio.count > CommandAudioRecorder.sampleRate {
+            let provider = VoiceSettings.recognition
+            let hints = self.hints
+            isRecognizing = true
+            Task { @MainActor in
+                let cloud = await Self.cloudTranscript(audio, hints: hints, provider: provider)
+                self.isRecognizing = false
+                switch cloud {
+                case .success(let better):
+                    self.cloudProblem = nil
+                    self.lastEngine = provider.title
+                    self.transcript = better
+                    // Облако уже слушало и по-польски — польская расшифровка Apple только сбила бы.
+                    self.polishTranscript = ""
+                    callback(better)
+                case .failure(let error):
+                    // «Пустой ответ» — просто тишина, это не ошибка сервиса.
+                    if (error as? CloudVoiceError) != .empty {
+                        self.cloudProblem = "\(provider.title): \(error.localizedDescription)"
+                    }
+                    if !text.isEmpty { callback(text) }
+                }
+            }
+            return
+        }
         if !text.isEmpty { callback?(text) }
+    }
+
+    /// Облачное распознавание не дольше 4 секунд; дольше — остаётся расшифровка Apple.
+    private static func cloudTranscript(_ audio: Data, hints: [String],
+                                        provider: RecognitionProvider) async -> Result<String, Error> {
+        await withTaskGroup(of: Result<String, Error>.self) { group in
+            group.addTask {
+                do {
+                    return .success(try await CloudVoice.transcribe(pcm16: audio, sampleRate: CommandAudioRecorder.sampleRate,
+                                                                    hints: hints, provider: provider))
+                } catch {
+                    return .failure(error)
+                }
+            }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: 4_000_000_000)
+                return .failure(CloudVoiceError.server("нет ответа за 4 секунды"))
+            }
+            let first = await group.next() ?? .failure(CloudVoiceError.empty)
+            group.cancelAll()
+            return first
+        }
     }
 }
 

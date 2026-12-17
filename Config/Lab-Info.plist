@@ -24,6 +24,8 @@
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>GMSApiKey</key>
 	<string>$(GOOGLE_MAPS_API_KEY)</string>
+	<key>GoogleCloudApiKey</key>
+	<string>$(GOOGLE_CLOUD_API_KEY)</string>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
 	<key>LSApplicationQueriesSchemes</key>
@@ -40,6 +42,8 @@
 	<string>Микрофон нужен для голосового поиска места и маршрута.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>Распознавание речи на телефоне превращает сказанную команду — куда ехать, что включить — в действие.</string>
+	<key>OpenAIApiKey</key>
+	<string>$(OPENAI_API_KEY)</string>
 	<key>PDGitCommit</key>
 	<string>$(PD_GIT_COMMIT)</string>
 	<key>UIBackgroundModes</key>

@@ -165,7 +165,7 @@ final class RadarWatch: ObservableObject {
             announced[nearest.camera.id] = Date()
             var phrase = "Впереди камера контроля скорости, через \(rounded) метров"
             if let limit = nearest.camera.limit, Int(limit) != nil { phrase += ". Ограничение \(limit)" }
-            Speaker.shared.say(phrase)
+            Speaker.shared.say(phrase, cloud: false)
         }
     }
 
