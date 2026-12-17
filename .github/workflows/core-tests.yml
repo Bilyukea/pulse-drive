@@ -1,0 +1,32 @@
+# Тесты PulseCore на Linux: логика поездки без iOS (модели, фильтр трека, черновик, движок, CSV).
+# Ничего не коммитит и не публикует. Запускается на push в ветку Lab, на PR в main и вручную.
+name: PulseCore tests
+on:
+  push:
+    branches: [feature/pulse-drive-lab]
+    paths: [Shared/Core/**, PulseCore/**, .github/workflows/core-tests.yml]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: core-tests-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    container: swift:6.1-noble
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: swift test
+        working-directory: PulseCore
+        run: swift test --parallel 2>&1 | tee test.log
+      - name: Итог
+        if: always()
+        working-directory: PulseCore
+        run: grep -E "Executed|error:|failed" test.log | tail -40 || true

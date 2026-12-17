@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(Glibc)
+import Glibc
+#endif
 
 /// Перевод координат в метры вокруг опорной точки (для коротких расстояний поездки этого достаточно).
 struct LocalFrame: Codable {
