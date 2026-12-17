@@ -55,6 +55,7 @@
 		6A9B6F7BEBA0267235D9C27E /* RouteElevation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 40651E433F75DF6998EDA120 /* RouteElevation.swift */; };
 		6E4103C0E4E213557F502516 /* CarPlacesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F32987062B269CF2A1D4D8D3 /* CarPlacesView.swift */; };
 		701E66E5F511101C02B65365 /* Speaker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 57AAE0258419C9A089CE1326 /* Speaker.swift */; };
+		713FB11F18E981FCA21F7899 /* LabSimulatorSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC52DDCDE7DFF61A38FBA5AF /* LabSimulatorSection.swift */; };
 		71AEC04AC1C0ACE37A63CED4 /* RouteElevation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 40651E433F75DF6998EDA120 /* RouteElevation.swift */; };
 		75AED1232F41C0B124C973A1 /* CarTrip.swift in Sources */ = {isa = PBXBuildFile; fileRef = BEFC8D9F0CE671524DEB8979 /* CarTrip.swift */; };
 		7735853D3334ACD9AEEDDA0E /* GaugeOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = 187A1C8FFC712EF75166FD5D /* GaugeOverlay.swift */; };
@@ -74,6 +75,7 @@
 		9335B0762576FBD8E4641C07 /* TripQueue.swift in Sources */ = {isa = PBXBuildFile; fileRef = E985906A0865EB9F505BA802 /* TripQueue.swift */; };
 		9676C3EED7B14796662EB57F /* GaugeOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = 187A1C8FFC712EF75166FD5D /* GaugeOverlay.swift */; };
 		98A3AC66E006FA50E494A0DF /* Store.swift in Sources */ = {isa = PBXBuildFile; fileRef = 01DF5D8FF83FE8CF52727737 /* Store.swift */; };
+		98FD0FFD57DFC90A34ECA879 /* LabSimulatorSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC52DDCDE7DFF61A38FBA5AF /* LabSimulatorSection.swift */; };
 		99FD8244D5FD4EF9FB01E182 /* RadarWatch.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6F5AFFD13E04CD62C2D0FF34 /* RadarWatch.swift */; };
 		A250893F3432EBC1441BB289 /* TripDraft.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6460A12EB1EC190B77D5AEB5 /* TripDraft.swift */; };
 		A55B82F309491A7B3FF45CEA /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 973C228F6E40217E039D603C /* Assets.xcassets */; };
@@ -160,6 +162,7 @@
 		BBAEA663663AD44C1C51AB97 /* CarJournalView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CarJournalView.swift; sourceTree = "<group>"; };
 		BEFC8D9F0CE671524DEB8979 /* CarTrip.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CarTrip.swift; sourceTree = "<group>"; };
 		CA17E08132503A4D0FF042E1 /* VoiceSearch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceSearch.swift; sourceTree = "<group>"; };
+		CC52DDCDE7DFF61A38FBA5AF /* LabSimulatorSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LabSimulatorSection.swift; sourceTree = "<group>"; };
 		DAA9B35483A1BE606E2E3605 /* RouteSearchSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RouteSearchSheet.swift; sourceTree = "<group>"; };
 		DCB19A7AB79FCF8C19278BCE /* LabDeveloperView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LabDeveloperView.swift; sourceTree = "<group>"; };
 		E985906A0865EB9F505BA802 /* TripQueue.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TripQueue.swift; sourceTree = "<group>"; };
@@ -332,6 +335,7 @@
 			isa = PBXGroup;
 			children = (
 				DCB19A7AB79FCF8C19278BCE /* LabDeveloperView.swift */,
+				CC52DDCDE7DFF61A38FBA5AF /* LabSimulatorSection.swift */,
 			);
 			path = Lab;
 			sourceTree = "<group>";
@@ -483,6 +487,7 @@
 				9676C3EED7B14796662EB57F /* GaugeOverlay.swift in Sources */,
 				260D9AC60C9F683C33C294A6 /* KeyboardDismiss.swift in Sources */,
 				62B8C28D84957746BEA34967 /* LabDeveloperView.swift in Sources */,
+				713FB11F18E981FCA21F7899 /* LabSimulatorSection.swift in Sources */,
 				434DA4A3742BCB8885FABCB3 /* NotificationService.swift in Sources */,
 				ED434B65518F6601A6E259E2 /* OBDLink.swift in Sources */,
 				33FF9C576596912D1FE8EA69 /* OBDMath.swift in Sources */,
@@ -557,6 +562,7 @@
 				7735853D3334ACD9AEEDDA0E /* GaugeOverlay.swift in Sources */,
 				C7155F0C2EDE1F40524F4718 /* KeyboardDismiss.swift in Sources */,
 				09B8104403F2E8B0E419D77F /* LabDeveloperView.swift in Sources */,
+				98FD0FFD57DFC90A34ECA879 /* LabSimulatorSection.swift in Sources */,
 				F2F45125F2EFFD7F32432CD4 /* NotificationService.swift in Sources */,
 				44392FAFBAA4EE3744FB4981 /* OBDLink.swift in Sources */,
 				20506941B0E46A41417D4192 /* OBDMath.swift in Sources */,
