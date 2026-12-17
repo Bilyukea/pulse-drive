@@ -22,8 +22,13 @@ jobs:
         scheme: [PulseDrive, PulseDriveLab]
     steps:
       - uses: actions/checkout@v4
-      - name: Версия Xcode
-        run: xcodebuild -version && ls /Applications | grep -i xcode
+      # GoogleNavigation 11.4 собрана под SDK iOS 26: со старым Xcode 16 компоновка не проходит.
+      # Берём самый новый Xcode на машине GitHub (Xcode Cloud собирает ещё более новым).
+      - name: Выбор Xcode
+        run: |
+          XCODE=$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)
+          sudo xcode-select -s "$XCODE"
+          xcodebuild -version
       - run: brew install xcodegen
       - run: xcodegen generate
       - uses: actions/cache@v4
