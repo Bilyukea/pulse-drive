@@ -57,6 +57,10 @@ struct RootView: View {
                 .tabItem { Label("Места", systemImage: "mappin.and.ellipse") }
             NavigationStack { CarSettingsView() }
                 .tabItem { Label("Машина", systemImage: "car") }
+            #if LAB
+            NavigationStack { LabDeveloperView() }
+                .tabItem { Label("Lab", systemImage: "flask") }
+            #endif
         }
         .tint(.red)
         .scrollDismissesKeyboard(.interactively)
@@ -69,6 +73,14 @@ struct RootView: View {
                 .padding(.horizontal, 12)
                 .padding(.top, 4)
         }
+        #if LAB
+        // Сразу видно, что это не рабочая версия.
+        .overlay(alignment: .topTrailing) {
+            LabBadge()
+                .padding(.trailing, 12)
+                .allowsHitTesting(false)
+        }
+        #endif
         .onChange(of: scenePhase, initial: true) { _, phase in
             if phase == .active { CarTripService.shared.wake() }
         }
