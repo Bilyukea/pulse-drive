@@ -84,8 +84,6 @@ struct TripEngine {
 
     /// Адаптер не отвечает дольше этого (с) — считаем, что он молчит, и судим о движении по GPS.
     static let silenceAfter: TimeInterval = 10
-    /// Сколько литров этой поездки уже вычтено из расчётного остатка в баке.
-    private var fuelSeen = 0.0
 
     init(config: Config = Config()) {
         self.config = config
@@ -198,12 +196,16 @@ struct TripEngine {
     // MARK: - Топливо
 
     /// Сколько литров списать из расчётного остатка в баке с прошлого вызова (с поправочным коэффициентом).
+    ///
+    /// Сколько уже списано, хранится в самом черновике (`fuelDeducted`) и переживает перезапуск приложения (B5).
+    /// Для черновика версии 1.7 это неизвестно — считаем, что списано всё, что накоплено к моменту перезапуска.
     mutating func takeBurnedFuel(correction: Double) -> Double {
-        guard let draft, draft.hasFuel else { return 0 }
-        let liters = draft.fuelLiters * correction
-        let burned = liters - fuelSeen
-        fuelSeen = liters
-        return burned > 0 && burned < 2 ? burned : 0
+        guard var current = draft, current.hasFuel else { return 0 }
+        let liters = current.fuelLiters * correction
+        let done = current.fuelDeducted ?? liters
+        current.fuelDeducted = max(done, liters)
+        draft = current
+        return max(0, liters - done)
     }
 
     // MARK: - Внутреннее
@@ -212,7 +214,6 @@ struct TripEngine {
         var fresh = TripDraft(start: now, lastAlive: now)
         fresh.manual = manual
         draft = fresh
-        fuelSeen = 0
         lastSave = now
         return [.began(manual: manual), .saveDraft]
     }
