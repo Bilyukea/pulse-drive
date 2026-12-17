@@ -101,7 +101,7 @@ enum TripReplay {
         var fuelTaken = 0.0
     }
 
-    /// События по порядку; между ними — проверка «не пора ли закрыть» раз в секунду, как в приложении.
+    /// События по порядку; после каждого и в паузах раз в секунду — проверка «не пора ли закрыть», как в приложении.
     static func run(_ events: [RawEvent], startedAt: Date, config: TripEngine.Config = TripEngine.Config(),
                     fuelCorrection: Double = 1) -> Result {
         var engine = TripEngine(config: config)
@@ -131,6 +131,8 @@ enum TripReplay {
             case .stop:
                 collect(engine.stop(at: at))
             }
+            // Приложение проверяет «не пора ли закрыть» и после каждой точки GPS.
+            collect(engine.tick(at: at))
             result.fuelTaken += engine.takeBurnedFuel(correction: fuelCorrection)
         }
         result.open = engine.draft
