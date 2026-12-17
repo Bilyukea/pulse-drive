@@ -104,7 +104,11 @@ final class MoreScenarioTests: XCTestCase {
         let encodeSeconds = Date().timeIntervalSince(encodeBegan)
 
         var usage = rusage()
+        #if os(Linux)
+        getrusage(RUSAGE_SELF.rawValue, &usage)
+        #else
         getrusage(RUSAGE_SELF, &usage)
+        #endif
         #if os(Linux)
         let peakMB = Double(usage.ru_maxrss) / 1024
         #else
