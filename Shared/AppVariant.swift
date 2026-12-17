@@ -58,9 +58,9 @@ enum AppVariant {
         isLab ? all.filter { !$0.contains("mail.ru") } : all
     }
 
-    /// Можно ли обращаться к Claude из приложения. В Lab ключ в клиент не кладётся вовсе,
-    /// а если и попадёт по ошибке — не используется; голос разбирается правилами на телефоне.
-    static var allowsClaude: Bool { !isLab }
+    /// Можно ли обращаться к Claude из приложения. С 17.12.2026 и в Lab тоже (решение владельца,
+    /// docs/lab/DECISIONS.md, решение 11); без ключа голос по-прежнему разбирается правилами на телефоне.
+    static var allowsClaude: Bool { true }
 
     /// Номер коммита, из которого собрана сборка (подставляется в Xcode Cloud).
     static var gitCommit: String {

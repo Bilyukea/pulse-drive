@@ -85,7 +85,8 @@ targets:
           - location
           - audio
         GMSApiKey: $(GOOGLE_MAPS_API_KEY)
-        # Ключа Claude в Lab нет: голос разбирается правилами на телефоне (решение владельца от 17.12.2026).
+        # Ключ Claude — из секретной переменной рабочего процесса Xcode Cloud (решение владельца, DECISIONS.md, 11).
+        AnthropicApiKey: $(ANTHROPIC_API_KEY)
         # Коммит сборки — подставляет ci_scripts/ci_post_clone.sh в Xcode Cloud.
         PDGitCommit: $(PD_GIT_COMMIT)
         NSBluetoothAlwaysUsageDescription: Bluetooth нужен, чтобы получать данные поездки с адаптера OBD2 в машине.
