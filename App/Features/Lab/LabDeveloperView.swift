@@ -85,11 +85,16 @@ struct LabDeveloperView: View {
             row("Мест", "\(count(SavedPlace.self))")
             row("Парковок", "\(count(ParkingSpot.self))")
             row("Черновик поездки", CarTripService.draftFileBytes.map { "\($0 / 1024) КБ" } ?? "нет")
+            let queue = service.queueInfo
+            row("Очередь записи", queue.count == 0 ? "пусто" : "\(queue.count) поездок, \(queue.bytes / 1024) КБ")
+            if queue.unreadable > 0 { row("Нечитаемых в очереди", "\(queue.unreadable)") }
+            if let problem = MainStore.shared.problem { row("Ошибка базы", problem) }
+            if let problem = service.saveProblem { row("Запись поездок", problem) }
             row("Память", Self.memoryMB().map { String(format: "%.0f МБ", $0) } ?? "—")
         } header: {
             Text("Хранилище")
         } footer: {
-            Text("Очередь сохранения поездок появится в Lab 0.2 вместе с исправлением сохранности (B1, B2).")
+            Text("Законченная поездка сначала ложится в очередь на диске и уходит из неё только после подтверждённой записи в базу (B1). Если база не открылась, поездки ждут в очереди, а не пропадают в памяти (B2).")
         }
     }
 
@@ -173,6 +178,11 @@ struct LabDeveloperView: View {
                 "places": count(SavedPlace.self),
                 "parkings": count(ParkingSpot.self),
                 "draftBytes": nullable(CarTripService.draftFileBytes),
+                "queueTrips": service.queueInfo.count,
+                "queueUnreadable": service.queueInfo.unreadable,
+                "queueBytes": service.queueInfo.bytes,
+                "storeProblem": MainStore.shared.problem ?? NSNull(),
+                "saveProblem": service.saveProblem ?? NSNull(),
             ],
             "memoryMB": nullable(Self.memoryMB().map { Int($0) }),
         ]

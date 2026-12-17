@@ -50,6 +50,12 @@ enum AppVariant {
         return mode == .demo ? "lab-demo-trip-draft.json" : "lab-car-trip-draft.json"
     }
 
+    /// Папка очереди законченных поездок (B1): своя у рабочей сборки и у каждого режима Lab.
+    static var tripQueueFolderName: String {
+        guard isLab else { return "car-trip-queue" }
+        return mode == .demo ? "lab-demo-trip-queue" : "lab-car-trip-queue"
+    }
+
     /// Сколько маршрутов Google можно построить за день.
     static var dailyRouteLimit: Int { isLab ? 10 : 30 }
 

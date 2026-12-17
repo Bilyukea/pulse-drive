@@ -139,6 +139,16 @@ struct CarJournalView: View {
                     .foregroundStyle(service.isRecording ? Color.red : Color.secondary)
                 Text(link.bluetoothProblem ?? service.status).font(.subheadline)
             }
+            // Поездки, которые ещё не записаны в журнал (B1, B2), — видно сразу, а не «тихо».
+            if let problem = service.saveProblem {
+                Label(problem, systemImage: "exclamationmark.triangle.fill")
+                    .font(.footnote)
+                    .foregroundStyle(.orange)
+            } else if service.pendingTrips > 0 {
+                Label("Ждут записи в журнал: \(service.pendingTrips)", systemImage: "tray.full")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
             if service.isRecording {
                 HStack(alignment: .firstTextBaseline) {
                     liveValue(service.liveDistanceKm.formatted(.number.precision(.fractionLength(1))), "км")

@@ -202,6 +202,8 @@ final class CarTripService: NSObject, ObservableObject, CLLocationManagerDelegat
 
     /// Вызывается при запуске приложения и при изменении настроек.
     func activate() {
+        // Поездки, которые не успели или не смогли записаться в прошлый раз (B1, B2).
+        flushQueue()
         // Демо-режим Lab: ни адаптера, ни фонового GPS.
         if AppVariant.isDemo {
             pollToken += 1
@@ -472,13 +474,28 @@ final class CarTripService: NSObject, ObservableObject, CLLocationManagerDelegat
         liveStart = nil
         liveTrack = []
         if monitorCount == 0 { stopLocation() }
-        removeDraftFile()
         status = link.isReady ? "Адаптер на связи, двигатель не работает" : "Жду адаптер — заведите машину"
-        if reason != .recovered, let query = CarPrefs.selectedOdometerQuery, canBus, link.isReady {
-            readOdometer(query) { [weak self] km, _ in self?.store(finished, odoEnd: km) }
-        } else {
-            store(finished, odoEnd: nil)
+        // B1: сначала поездка ложится в очередь на диске, и только потом удаляется черновик.
+        let query = reason == .recovered ? nil : CarPrefs.selectedOdometerQuery
+        let wantsOdometer = query != nil && canBus && link.isReady
+        var pending = PendingTrip(draft: finished, reason: reason, finishedAt: Date(), needsOdometer: wantsOdometer)
+        enqueue(pending)
+        guard wantsOdometer, let query else {
+            flushQueue()
+            return
         }
+        // Одометр в конце — не дольше 10 секунд; не ответил — поездка записывается без него.
+        var answered = false
+        let done: (Double?) -> Void = { [weak self] km in
+            guard let self, !answered else { return }
+            answered = true
+            pending.odoEnd = km
+            pending.odometerDone = true
+            self.enqueue(pending)
+            self.flushQueue()
+        }
+        readOdometer(query) { km, _ in done(km) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 10) { done(nil) }
     }
 
     /// Поездка без связи и без работающего двигателя дольше положенного — закрываем.
@@ -563,25 +580,96 @@ final class CarTripService: NSObject, ObservableObject, CLLocationManagerDelegat
         }
     }
 
-    private func store(_ finished: TripDraft, odoEnd: Double?) {
-        let uid = UUID().uuidString
-        let record = TripRecord(draft: finished, uid: uid, odoEnd: odoEnd)
-        guard record.isLongEnough(minKm: CarPrefs.minTripKm) else { return }
-        let correction = CarPrefs.fuelCorrection
-        let wantsNotice = CarPrefs.flag(CarPrefs.notify)
-        Task { @MainActor in
-            let context = MainStore.shared.container.mainContext
-            let trip = CarTrip(start: record.start, end: record.end)
-            trip.fill(from: record)
-            context.insert(trip)
-            try? context.save()
-            if wantsNotice {
-                Self.notify(km: trip.distanceKm, duration: trip.duration, liters: trip.fuel(factor: correction), uid: uid)
+    // MARK: - Очередь записи (B1, B2)
+
+    /// Законченные поездки ждут записи в журнал здесь — по файлу на поездку.
+    private lazy var queue: TripQueue = {
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        return TripQueue(folder: support.appendingPathComponent(AppVariant.tripQueueFolderName, isDirectory: true))
+    }()
+    /// Поездки, которые не удалось даже положить в очередь на диске (диск полон) — держим в памяти и повторяем.
+    private var unqueued: [PendingTrip] = []
+    private var retryScheduled = false
+    /// Сколько поездок ждут записи в журнал.
+    @Published private(set) var pendingTrips = 0
+    /// Почему поездки не записываются; nil — всё в порядке.
+    @Published private(set) var saveProblem: String?
+
+    /// Для экрана разработчика Lab: очередь (число поездок, нечитаемые файлы, размер).
+    var queueInfo: (count: Int, unreadable: Int, bytes: Int) {
+        let loaded = queue.load()
+        return (loaded.trips.count + unqueued.count, loaded.unreadable, queue.bytes)
+    }
+
+    private func enqueue(_ pending: PendingTrip) {
+        do {
+            try queue.put(pending)
+            unqueued.removeAll { $0.id == pending.id }
+            // Черновик больше не нужен: поездка лежит в очереди.
+            if draft == nil { removeDraftFile() }
+        } catch {
+            unqueued.removeAll { $0.id == pending.id }
+            unqueued.append(pending)
+            saveProblem = "Поездку не удалось сохранить на телефоне: \(error.localizedDescription). Повторю."
+        }
+    }
+
+    /// Записать в журнал всё, что ждёт в очереди. Файл удаляется только после подтверждённой записи.
+    func flushQueue() {
+        // Сначала — то, что не легло на диск.
+        for pending in unqueued { enqueue(pending) }
+        let diskQueue = self.queue
+        let loaded = diskQueue.load()
+        let now = Date()
+        let ready = loaded.trips.filter { $0.isReady(at: now) }
+        let minKm = CarPrefs.minTripKm
+        Task { @MainActor [weak self] in
+            let journal = SwiftDataJournal(store: MainStore.shared)
+            var failures: [String] = []
+            for pending in ready {
+                switch TripCommit.commit(pending, queue: diskQueue, journal: journal, minKm: minKm) {
+                case let .inserted(record):
+                    self?.tripStored(record, draft: pending.draft)
+                case .alreadyStored, .tooShort:
+                    break
+                case let .failed(message):
+                    failures.append(message)
+                }
+            }
+            guard let self else { return }
+            let left = diskQueue.load()
+            self.pendingTrips = left.trips.count + self.unqueued.count
+            if let storeProblem = MainStore.shared.problem {
+                self.saveProblem = "База на телефоне не открылась (\(storeProblem)). Поездки ждут в очереди и попадут в журнал после перезапуска приложения."
+            } else if let first = failures.first {
+                self.saveProblem = "Поездка не записалась в журнал: \(first). Повторю."
+            } else if left.unreadable > 0 {
+                self.saveProblem = "В очереди \(left.unreadable) нечитаемых файлов — они не удалены, их можно посмотреть в отчёте Lab."
+            } else if self.unqueued.isEmpty {
+                self.saveProblem = nil
+            }
+            // Неудача или поездки ждут одометр — повторяем через минуту.
+            if self.pendingTrips > 0, !self.retryScheduled, MainStore.shared.problem == nil {
+                self.retryScheduled = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + 60) { [weak self] in
+                    self?.retryScheduled = false
+                    self?.flushQueue()
+                }
             }
         }
+    }
+
+    /// Поездка впервые записана в журнал: парковка, уведомление, адреса. При повторной попытке не повторяется.
+    private func tripStored(_ record: TripRecord, draft: TripDraft) {
+        let uid = record.uid
+        if CarPrefs.flag(CarPrefs.notify) {
+            let correction = CarPrefs.fuelCorrection
+            Self.notify(km: record.distanceKm, duration: record.duration, liters: record.fuelLiters.map { $0 * correction }, uid: uid)
+        }
         // Конец поездки — место парковки.
-        if let last = finished.track.last {
-            parkHere(lat: last.lat, lon: last.lon, automatic: true, date: finished.lastAlive)
+        if let last = draft.track.last {
+            parkHere(lat: last.lat, lon: last.lon, automatic: true, date: draft.lastAlive)
         }
         resolvePlace(record.track.first) { name in Self.update(uid: uid) { $0.startPlace = name } }
         resolvePlace(record.track.last) { name in Self.update(uid: uid) { $0.endPlace = name } }
