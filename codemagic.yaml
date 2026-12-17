@@ -47,6 +47,12 @@ workflows:
       vars:
         BUNDLE_ID: pl.bilyukea.pulsedrive
     scripts:
+      # Рабочая сборка уходит в TestFlight только из main: случайный запуск из ветки Lab останавливается.
+      - name: Только из main
+        script: |
+          if [ "$CM_BRANCH" != "main" ]; then
+            echo "Рабочий testflight запускается только из main, а не из $CM_BRANCH"; exit 1
+          fi
       - name: Номер сборки
         script: |
           APP_ID=$(app-store-connect apps list --bundle-id-identifier "$BUNDLE_ID" --strict-match-identifier --json \
@@ -70,3 +76,29 @@ workflows:
       # submit_to_testflight нужен только для внешних тестировщиков (проверка Apple).
       app_store_connect:
         auth: integration
+
+  # Pulse Drive Lab — резервная проверка (основной путь сборки Lab — Xcode Cloud).
+  # Только компиляция обеих целей без подписи; ничего не публикует. Запуск вручную.
+  lab-check:
+    name: Lab — проверка (обе цели, без подписи)
+    instance_type: mac_mini_m2
+    max_build_duration: 30
+    environment:
+      xcode: latest
+    scripts:
+      - *generate
+      - name: Компиляция PulseDrive и PulseDriveLab (симулятор)
+        script: |
+          set -o pipefail
+          for SCHEME in PulseDrive PulseDriveLab; do
+            xcodebuild build \
+              -project PulseDrive.xcodeproj \
+              -scheme "$SCHEME" \
+              -configuration Debug \
+              -destination 'generic/platform=iOS Simulator' \
+              CODE_SIGNING_ALLOWED=NO \
+              2>&1 | tee "build-$SCHEME.log" | grep -E "error:|BUILD (SUCCEEDED|FAILED)" || true
+            grep -q "BUILD SUCCEEDED" "build-$SCHEME.log"
+          done
+    artifacts:
+      - build-*.log

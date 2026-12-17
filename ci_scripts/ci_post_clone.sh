@@ -17,6 +17,9 @@ else
   echo "warning: ANTHROPIC_API_KEY не задан — голосовые команды будут без Claude"
 fi
 
+# Коммит сборки — для экрана разработчика Pulse Drive Lab (в рабочей цели не используется).
+sed -i '' "s|\$(PD_GIT_COMMIT)|${CI_COMMIT:-unknown}|" project.yml
+
 brew install xcodegen
 xcodegen generate
 

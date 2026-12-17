@@ -1,0 +1,48 @@
+# Проверка Pulse Drive Lab: обе цели (рабочая и Lab) компилируются для симулятора без подписи.
+# Ничего не коммитит и не публикует. Запускается на push в ветку Lab, на PR из неё и вручную.
+name: Lab check
+on:
+  push:
+    branches: [feature/pulse-drive-lab]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: lab-check-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        scheme: [PulseDrive, PulseDriveLab]
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew install xcodegen
+      - run: xcodegen generate
+      - uses: actions/cache@v4
+        with:
+          path: ~/spm
+          key: spm-${{ hashFiles('PulseDrive.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
+      - name: Сборка ${{ matrix.scheme }} (симулятор, без подписи)
+        run: |
+          set -o pipefail
+          xcodebuild build \
+            -workspace PulseDrive.xcworkspace \
+            -scheme "${{ matrix.scheme }}" \
+            -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' \
+            -clonedSourcePackagesDirPath ~/spm \
+            CODE_SIGNING_ALLOWED=NO \
+            2>&1 | tee build.log | grep -E "error:|warning: .*(Lab|AppVariant)|BUILD (SUCCEEDED|FAILED)" || true
+          grep -q "BUILD SUCCEEDED" build.log
+      - name: Журнал сборки
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-${{ matrix.scheme }}
+          path: build.log
