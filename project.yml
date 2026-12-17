@@ -108,3 +108,26 @@ targets:
       - package: GoogleNavigation
         product: GoogleNavigation
     scheme: {}
+
+  # Интеграционные тесты Lab на симуляторе iOS: база SwiftData (запись, восстановление, миграция со схемы 1.7)
+  # и очередь поездок. Без приложения-хозяина: компилируют Shared/ и LabTests/. В рабочую сборку не входят.
+  PulseDriveLabTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: Shared
+      - path: LabTests
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: pl.bilyukea.pulsedrive.lab.tests
+        GENERATE_INFOPLIST_FILE: YES
+        TARGETED_DEVICE_FAMILY: "1"
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) LAB
+
+schemes:
+  PulseDriveLabTests:
+    build:
+      targets:
+        PulseDriveLabTests: [test]
+    test:
+      targets: [PulseDriveLabTests]

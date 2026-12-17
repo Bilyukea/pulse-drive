@@ -58,3 +58,48 @@ jobs:
         with:
           name: build-${{ matrix.scheme }}
           path: build.log
+
+  # Интеграционные тесты Lab на симуляторе iOS (база SwiftData, очередь поездок, миграция со схемы 1.7).
+  ios-tests:
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Выбор Xcode
+        run: |
+          XCODE=$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)
+          sudo xcode-select -s "$XCODE"
+          xcodebuild -version
+      - run: brew install xcodegen
+      - run: xcodegen generate
+      - uses: actions/cache@v4
+        with:
+          path: ~/spm
+          key: spm-${{ hashFiles('PulseDrive.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
+      - name: Тесты PulseDriveLabTests (симулятор)
+        run: |
+          set -o pipefail
+          UDID=$(xcrun simctl list devices available -j | python3 -c "
+          import json, sys
+          devices = json.load(sys.stdin)['devices']
+          for runtime in sorted(devices, reverse=True):
+              if 'iOS' not in runtime: continue
+              for d in devices[runtime]:
+                  if d['name'].startswith('iPhone'):
+                      print(d['udid']); sys.exit()
+          ")
+          echo "Симулятор: $UDID"
+          xcodebuild test \
+            -workspace PulseDrive.xcworkspace \
+            -scheme PulseDriveLabTests \
+            -destination "id=$UDID" \
+            -clonedSourcePackagesDirPath ~/spm \
+            CODE_SIGNING_ALLOWED=NO \
+            2>&1 | tee test.log | grep -E "error:|Test Case .*(passed|failed)|Executed|TEST (SUCCEEDED|FAILED)" || true
+          grep -q "TEST SUCCEEDED" test.log
+      - name: Журнал тестов
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-tests
+          path: test.log
