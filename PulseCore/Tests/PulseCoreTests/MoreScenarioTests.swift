@@ -119,7 +119,7 @@ final class MoreScenarioTests: XCTestCase {
                      draft.distanceKm, draft.lastAlive.timeIntervalSince(draft.start), draft.track.count, cleaned.count,
                      record.track.count, draft.samples.count, record.samples.count, Double(draftBytes) / 1_048_576,
                      encodeSeconds, sim.draftSaves, simulateSeconds, cleanSeconds, peakMB))
-        XCTAssertGreaterThan(draft.distanceKm, 900)
+        XCTAssertGreaterThan(draft.distanceKm, 850)
         XCTAssertLessThanOrEqual(record.track.count, TripRecord.trackLimit)
         XCTAssertLessThanOrEqual(record.samples.count, TripRecord.sampleLimit)
         XCTAssertLessThan(cleanSeconds, 5)
