@@ -8,6 +8,8 @@ enum ClaudeAPI {
     static var apiKey: String {
         let key = (Bundle.main.object(forInfoDictionaryKey: "AnthropicApiKey") as? String ?? "")
             .trimmingCharacters(in: .whitespaces)
+        // В Lab ключ Claude не используется, даже если попал в сборку.
+        guard AppVariant.allowsClaude else { return "" }
         return key.hasPrefix("$(") ? "" : key
     }
 

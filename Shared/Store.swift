@@ -14,7 +14,9 @@ struct Store {
     static let schema = Schema([CarTrip.self, SavedPlace.self, ParkingSpot.self])
 
     static func make() -> Store {
-        let local = ModelConfiguration(schema: schema, cloudKitDatabase: .none)
+        // Рабочая сборка — прежнее место базы; Lab — свой файл (отдельно для демо и для машины).
+        let local = AppVariant.storeURL.map { ModelConfiguration(schema: schema, url: $0, cloudKitDatabase: .none) }
+            ?? ModelConfiguration(schema: schema, cloudKitDatabase: .none)
         if let container = try? ModelContainer(for: schema, configurations: [local]) {
             return Store(container: container, mode: .local)
         }

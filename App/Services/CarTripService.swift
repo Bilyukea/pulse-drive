@@ -290,6 +290,10 @@ final class CarTripService: NSObject, ObservableObject, CLLocationManagerDelegat
     /// Открыт экран приборов — GPS работает и без записи поездки.
     private var monitorCount = 0
     private var lastTrackPublish = Date.distantPast
+    /// Для экрана разработчика Lab: циклы опроса адаптера (не @Published — экран обновляет их сам по таймеру).
+    private(set) var pollCycles = 0
+    private(set) var lastPollDuration: TimeInterval?
+    private(set) var lastPollAt: Date?
 
     private lazy var locationManager: CLLocationManager = {
         let manager = CLLocationManager()
@@ -306,6 +310,13 @@ final class CarTripService: NSObject, ObservableObject, CLLocationManagerDelegat
 
     /// Вызывается при запуске приложения и при изменении настроек.
     func activate() {
+        // Демо-режим Lab: ни адаптера, ни фонового GPS.
+        if AppVariant.isDemo {
+            pollToken += 1
+            link.deactivate()
+            status = "Демо-режим: адаптер и фоновый GPS выключены"
+            return
+        }
         guard CarPrefs.isEnabled, OBDLink.savedAdapterID != nil else {
             pollToken += 1
             link.deactivate()
@@ -467,6 +478,9 @@ final class CarTripService: NSObject, ObservableObject, CLLocationManagerDelegat
 
     private func finishCycle(_ reading: Reading, started: Date, token: Int) {
         lastActivity = Date()
+        pollCycles += 1
+        lastPollDuration = Date().timeIntervalSince(started)
+        lastPollAt = Date()
         consume(reading, at: Date())
         // В фоне система даёт приложению около 10 секунд после каждого ответа адаптера,
         // поэтому пауза между опросами короткая даже при заглушённом двигателе.
@@ -619,6 +633,10 @@ final class CarTripService: NSObject, ObservableObject, CLLocationManagerDelegat
     /// Начать запись поездки вручную — по GPS, без адаптера (если адаптер на связи, его данные тоже пишутся).
     func startManualTrip() {
         guard draft == nil else { return }
+        guard !AppVariant.isDemo else {
+            status = "Демо-режим: запись поездок выключена"
+            return
+        }
         beginTrip(at: Date(), manual: true)
         status = "Запись по GPS"
     }
@@ -724,6 +742,7 @@ final class CarTripService: NSObject, ObservableObject, CLLocationManagerDelegat
     }
 
     private static func notify(km: Double, duration: TimeInterval, liters: Double?, uid: String) {
+        guard !AppVariant.isDemo else { return }
         let content = UNMutableNotificationContent()
         content.title = "Поездка записана"
         var parts = ["\(km.formatted(.number.precision(.fractionLength(1)))) км", "\(Int((duration / 60).rounded())) мин"]
@@ -739,7 +758,14 @@ final class CarTripService: NSObject, ObservableObject, CLLocationManagerDelegat
     private static var draftURL: URL? {
         guard let folder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return nil }
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        return folder.appendingPathComponent("car-trip-draft.json")
+        return folder.appendingPathComponent(AppVariant.draftFileName)
+    }
+
+    /// Есть ли на диске черновик незаконченной поездки и сколько он весит — для экрана разработчика Lab.
+    static var draftFileBytes: Int? {
+        guard let url = draftURL,
+              let size = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? NSNumber else { return nil }
+        return size.intValue
     }
 
     private func saveDraft() {
@@ -931,7 +957,7 @@ final class CarTripService: NSObject, ObservableObject, CLLocationManagerDelegat
 
     /// Значительные перемещения будят приложение в фоне даже без адаптера: так видно, что машина поехала.
     private func startDriveWatch() {
-        guard CarPrefs.flag(CarPrefs.warnNoAdapter), locationManager.authorizationStatus == .authorizedAlways,
+        guard !AppVariant.isDemo, CarPrefs.flag(CarPrefs.warnNoAdapter), locationManager.authorizationStatus == .authorizedAlways,
               CLLocationManager.significantLocationChangeMonitoringAvailable() else { return }
         locationManager.startMonitoringSignificantLocationChanges()
     }
@@ -1016,7 +1042,8 @@ final class CarTripService: NSObject, ObservableObject, CLLocationManagerDelegat
     private func startLocation() {
         let access = locationManager.authorizationStatus
         guard access == .authorizedAlways || access == .authorizedWhenInUse else { return }
-        locationManager.allowsBackgroundLocationUpdates = true
+        // В демо-режиме Lab геопозиция только при открытом приложении.
+        locationManager.allowsBackgroundLocationUpdates = !AppVariant.isDemo
         locationManager.showsBackgroundLocationIndicator = false
         locationManager.startUpdatingLocation()
     }

@@ -22,7 +22,7 @@ enum GoogleNav {
     }
 
     // Собственный предел: каждое построение маршрута платное сверх бесплатной тысячи в месяц.
-    static let dailyLimit = 30
+    static var dailyLimit: Int { AppVariant.dailyRouteLimit }
     private static let countKey = "nav.routesToday"
     private static let dayKey = "nav.routesDay"
 
@@ -32,7 +32,7 @@ enum GoogleNav {
         return defaults.double(forKey: dayKey) == today ? defaults.integer(forKey: countKey) : 0
     }
 
-    static var canRoute: Bool { routesToday < dailyLimit }
+    static var canRoute: Bool { !AppVariant.isDemo && routesToday < dailyLimit }
 
     static func countRoute() {
         let defaults = UserDefaults.standard
@@ -244,7 +244,9 @@ final class NavigationModel: NSObject, ObservableObject, GMSNavigatorListener, G
     private func startRoute() {
         guard let mapView, !routed else { return }
         guard GoogleNav.canRoute else {
-            phase = .failed("Достигнут дневной предел: \(GoogleNav.dailyLimit) маршрутов")
+            phase = .failed(AppVariant.isDemo
+                ? "Демо-режим: маршруты Google выключены"
+                : "Достигнут дневной предел: \(GoogleNav.dailyLimit) маршрутов")
             return
         }
         let waypoints = (stops + [target]).compactMap { point in

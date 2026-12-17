@@ -56,12 +56,12 @@ final class RadarWatch: ObservableObject {
     // MARK: Камеры из OpenStreetMap
 
     /// Общедоступные серверы Overpass бывают перегружены — пробуем по очереди.
-    private static let servers = [
+    private static let servers = AppVariant.overpassServers([
         "https://overpass-api.de/api/interpreter",
         "https://overpass.private.coffee/api/interpreter",
         "https://overpass.kumi.systems/api/interpreter",
         "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
-    ]
+    ])
     private var lastTry = Date.distantPast
 
     private func fetch(around here: CLLocation) {
