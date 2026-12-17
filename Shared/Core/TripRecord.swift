@@ -39,6 +39,10 @@ struct TripRecord: Equatable {
     var samples: [TripSample] = []
     var gpsOnly = false
     var note = ""
+    var startPlace = ""
+    var endPlace = ""
+    /// Участки пробега; пусто — поездка записана до Lab 0.2.
+    var segments: [TripSegment] = []
 
     static let trackLimit = 3000
     static let speedLimit = 1200
@@ -63,6 +67,9 @@ struct TripRecord: Equatable {
         speeds = Series.thin(draft.speeds, limit: Self.speedLimit)
         samples = Series.thin(draft.samples, limit: Self.sampleLimit)
         gpsOnly = !draft.hasObdSpeed
+        var closed = draft
+        closed.upgradeLegacy()
+        segments = closed.segments ?? []
     }
 
     init(uid: String, start: Date, end: Date) {
@@ -76,7 +83,16 @@ struct TripRecord: Equatable {
 
     var duration: TimeInterval { max(0, end.timeIntervalSince(start)) }
 
-    var computedKm: Double { TripDistance.computed(obdKm: distanceObdKm, gpsKm: distanceGpsKm) }
+    var computedKm: Double {
+        segments.isEmpty ? TripDistance.computed(obdKm: distanceObdKm, gpsKm: distanceGpsKm) : TripSegments.km(segments)
+    }
+
+    /// Участки, а для старой поездки — весь её пробег одним участком.
+    var effectiveSegments: [TripSegment] {
+        guard segments.isEmpty else { return segments }
+        return TripSegments.legacy(obdKm: gpsOnly ? 0 : distanceObdKm, gpsKm: distanceGpsKm,
+                                   duration: duration, fuelLiters: fuelLiters)
+    }
 
     var distanceKm: Double {
         TripDistance.best(manualKm: distanceManualKm, odoStartKm: odoStartKm, odoEndKm: odoEndKm, computedKm: computedKm)
@@ -84,12 +100,11 @@ struct TripRecord: Equatable {
 
     /// Расход на 100 км с поправочным коэффициентом; nil — нет данных или поездка слишком короткая.
     func litersPer100(factor: Double) -> Double? {
-        guard let fuelLiters, distanceKm >= 0.5 else { return nil }
-        return fuelLiters * factor / distanceKm * 100
+        TripSegments.litersPer100(fuelLiters: fuelLiters, factor: factor, segments: segments, distanceKm: distanceKm)
     }
 
-    /// Расход измерен не на всём пути.
-    var fuelIsPartial: Bool { false }
+    /// Расход измерен не на всём пути (часть поездки шла по GPS без адаптера).
+    var fuelIsPartial: Bool { TripSegments.fuelIsPartial(segments) }
 
     /// Склейка с поездкой, которая шла сразу после этой (например, остановка на заправке посреди дороги).
     func merged(with second: TripRecord) -> TripRecord {
@@ -105,8 +120,10 @@ struct TripRecord: Equatable {
         first.samples = Series.thin(
             first.samples + second.samples.map { TripSample(t: $0.t + shift, kmh: $0.kmh, rpm: $0.rpm, lph: $0.lph, alt: $0.alt) },
             limit: Self.sampleLimit)
+        // Участки ставятся друг за другом: пробег каждой части сохраняется, каким бы способом он ни был посчитан (B3).
+        first.segments = TripSegments.merged(first.effectiveSegments, second.effectiveSegments, shift: shift)
+        first.distanceObdKm = first.gpsOnly && second.gpsOnly ? 0 : computedKm + second.computedKm
         first.gpsOnly = first.gpsOnly && second.gpsOnly
-        first.distanceObdKm += second.distanceObdKm
         first.distanceGpsKm += second.distanceGpsKm
         if first.fuelLiters != nil || second.fuelLiters != nil {
             first.fuelLiters = (first.fuelLiters ?? 0) + (second.fuelLiters ?? 0)
@@ -116,6 +133,7 @@ struct TripRecord: Equatable {
         first.coolantC = second.coolantC ?? first.coolantC
         first.fuelLevelEnd = second.fuelLevelEnd ?? first.fuelLevelEnd
         first.end = second.end
+        if !second.endPlace.isEmpty { first.endPlace = second.endPlace }
         if !second.note.isEmpty {
             first.note = first.note.isEmpty ? second.note : first.note + "; " + second.note
         }

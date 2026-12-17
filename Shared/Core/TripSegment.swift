@@ -58,6 +58,15 @@ enum TripSegments {
         }
     }
 
+    /// Расход на 100 км с поправкой. Если расход измерен не на всём пути — по пробегу участков, где измерялся,
+    /// иначе по пробегу поездки (с учётом одометра и ручной правки). nil — нет данных или меньше 0,5 км.
+    static func litersPer100(fuelLiters: Double?, factor: Double, segments: [TripSegment], distanceKm: Double) -> Double? {
+        guard let fuelLiters else { return nil }
+        let km = fuelIsPartial(segments) ? fueledKm(segments) : distanceKm
+        guard km >= 0.5 else { return nil }
+        return fuelLiters * factor / km * 100
+    }
+
     static func encode(_ segments: [TripSegment]) -> Data {
         (try? JSONEncoder().encode(segments)) ?? Data()
     }

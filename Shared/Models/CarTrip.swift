@@ -37,6 +37,8 @@ final class CarTrip {
     var samplesData: Data = Data()
     /// Поездка записана вручную по GPS (без адаптера).
     var gpsOnly: Bool = false
+    /// Участки пробега (адаптер / GPS): [TripSegment] в JSON. Пусто — поездка записана до Lab 0.2.
+    var segmentsData: Data = Data()
 
     init(start: Date = Date(), end: Date = Date()) {
         self.start = start
@@ -69,8 +71,19 @@ final class CarTrip {
                           computedKm: distanceComputedKm)
     }
 
-    /// Расчётный пробег без одометра и ручных правок.
-    var distanceComputedKm: Double { TripDistance.computed(obdKm: distanceObdKm, gpsKm: distanceGpsKm) }
+    var segments: [TripSegment] {
+        get { TripSegments.decode(segmentsData) }
+        set { segmentsData = TripSegments.encode(newValue) }
+    }
+
+    /// Расчётный пробег без одометра и ручных правок: по участкам, у старых поездок — адаптер, иначе GPS.
+    var distanceComputedKm: Double {
+        let parts = segments
+        return parts.isEmpty ? TripDistance.computed(obdKm: distanceObdKm, gpsKm: distanceGpsKm) : TripSegments.km(parts)
+    }
+
+    /// Расход измерен не на всём пути.
+    var fuelIsPartial: Bool { TripSegments.fuelIsPartial(segments) }
 
     /// Адаптер и GPS расходятся больше чем на 5 % (и больше чем на 300 м).
     var distanceMismatch: Bool {
@@ -87,8 +100,7 @@ final class CarTrip {
 
     /// Расход на 100 км; nil — нет данных или поездка слишком короткая.
     func fuelPer100(factor: Double) -> Double? {
-        guard let liters = fuel(factor: factor), distanceKm >= 0.5 else { return nil }
-        return liters / distanceKm * 100
+        TripSegments.litersPer100(fuelLiters: fuelLiters, factor: factor, segments: segments, distanceKm: distanceKm)
     }
 }
 
@@ -113,7 +125,10 @@ extension CarTrip {
         speeds = record.speeds
         samples = record.samples
         gpsOnly = record.gpsOnly
+        segments = record.segments
         if !record.note.isEmpty { note = record.note }
+        if !record.startPlace.isEmpty { startPlace = record.startPlace }
+        if !record.endPlace.isEmpty { endPlace = record.endPlace }
     }
 
     /// Запись PulseCore с данными этой поездки (для склейки и проверок).
@@ -134,6 +149,9 @@ extension CarTrip {
         record.samples = samples
         record.gpsOnly = gpsOnly
         record.note = note
+        record.startPlace = startPlace
+        record.endPlace = endPlace
+        record.segments = segments
         return record
     }
 }
