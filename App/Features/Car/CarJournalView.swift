@@ -93,14 +93,24 @@ struct CarJournalView: View {
                 }
             }
         }
-        .navigationTitle("Журнал пробегов")
+        .navigationTitle(AppVariant.newInterface ? "История" : "Журнал пробегов")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                NavigationLink {
-                    CarSettingsView()
-                } label: {
-                    Image(systemName: "gearshape")
+                if AppVariant.newInterface {
+                    // Настройки — на вкладке «Авто», без второго такого же экрана внутри истории.
+                    Button {
+                        AppRouter.shared.selectedTab = .auto
+                    } label: {
+                        Image(systemName: "gearshape")
+                    }
+                    .accessibilityLabel("Настройки — вкладка «Авто»")
+                } else {
+                    NavigationLink {
+                        CarSettingsView()
+                    } label: {
+                        Image(systemName: "gearshape")
+                    }
                 }
             }
             ToolbarItem(placement: .topBarTrailing) {
@@ -124,15 +134,18 @@ struct CarJournalView: View {
     @ViewBuilder
     private var statusSection: some View {
         Section {
-            NavigationLink {
-                CarMonitorView()
-            } label: {
-                Label("Приборы и живая карта", systemImage: "gauge.with.dots.needle.67percent")
-            }
-            NavigationLink {
-                CarPlacesView()
-            } label: {
-                Label("Места, поиск и парковка", systemImage: "mappin.and.ellipse")
+            // В новом интерфейсе приборы — на вкладке «Поездка», места — на вкладке «Карта».
+            if !AppVariant.newInterface {
+                NavigationLink {
+                    CarMonitorView()
+                } label: {
+                    Label("Приборы и живая карта", systemImage: "gauge.with.dots.needle.67percent")
+                }
+                NavigationLink {
+                    CarPlacesView()
+                } label: {
+                    Label("Места, поиск и парковка", systemImage: "mappin.and.ellipse")
+                }
             }
             HStack {
                 Image(systemName: service.isRecording ? "record.circle.fill" : "car")
@@ -262,6 +275,15 @@ struct CarTripRow: View {
                 Text(CarFormat.duration(trip.duration))
                 if let per100 = trip.fuelPer100(factor: correction) {
                     Text("≈\(per100.short) л/100")
+                }
+                if AppVariant.newInterface {
+                    if let cost = TripQuality.cost(fuelLiters: trip.fuelLiters, factor: correction, priceAtTrip: trip.fuelPrice,
+                                                   currentPrice: UserDefaults.standard.double(forKey: CarPrefs.fuelPrice)) {
+                        Text("≈\(cost.value.short) zł\(cost.byCurrentPrice ? "*" : "")")
+                    }
+                    if let coverage = TripQuality.coverage(trip.segments), coverage.gps > 0.02 {
+                        Text("GPS \(Int((coverage.gps * 100).rounded()))%")
+                    }
                 }
                 if trip.distanceMismatch {
                     Label("адаптер и GPS расходятся", systemImage: "exclamationmark.triangle")

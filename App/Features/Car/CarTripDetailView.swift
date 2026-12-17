@@ -12,6 +12,28 @@ struct CarTripDetailView: View {
 
     private var correction: Double { fuelFactor > 0 ? fuelFactor : 1 }
 
+    /// Качество данных поездки (D): сколько пути по адаптеру, сколько по GPS, где измерялся расход.
+    @ViewBuilder
+    private var qualitySection: some View {
+        Section {
+            if let coverage = TripQuality.coverage(trip.segments) {
+                LabeledContent("По адаптеру", value: "\(Int((coverage.obd * 100).rounded())) %")
+                LabeledContent("По GPS", value: "\(Int((coverage.gps * 100).rounded())) %")
+                LabeledContent("Расход измерен", value: "на \(Int((coverage.fuel * 100).rounded())) % пути")
+            } else {
+                Text("Поездка записана до появления участков — источник пробега: \(trip.distanceObdKm > 0 ? "адаптер" : "GPS").")
+                    .font(.footnote)
+            }
+            if trip.fuelPrice == nil, trip.fuelLiters != nil {
+                Text("Цены топлива на день поездки нет — стоимость оценена по текущей цене.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+        } header: {
+            Text("Качество данных")
+        }
+    }
+
     var body: some View {
         let speeds = trip.speeds
         List {
@@ -95,11 +117,21 @@ struct CarTripDetailView: View {
                     if let coolant = trip.coolantC {
                         LabeledContent("Охлаждающая жидкость", value: "\(Int(coolant.rounded())) °C")
                     }
+                    if AppVariant.newInterface,
+                       let cost = TripQuality.cost(fuelLiters: trip.fuelLiters, factor: correction, priceAtTrip: trip.fuelPrice,
+                                                   currentPrice: UserDefaults.standard.double(forKey: CarPrefs.fuelPrice)) {
+                        LabeledContent(cost.byCurrentPrice ? "Стоимость (по текущей цене)" : "Стоимость",
+                                       value: "≈\(cost.value.short) zł")
+                    }
                 } header: {
                     Text("Топливо и двигатель")
                 } footer: {
                     Text("Расход — оценка по датчику расхода воздуха, не замер. Уточняется по заправкам в настройках машины.")
                 }
+            }
+
+            if AppVariant.newInterface {
+                qualitySection
             }
 
             Section("Заметка") {

@@ -52,6 +52,9 @@ final class TourGuide: ObservableObject {
     /// Найти интересное рядом и рассказать.
     func tell() {
         guard phase == .idle else { return }
+        guard PrivacySettings.isEnabled(.onlineGuide) else {
+            return show("Онлайн-гид выключен: «Авто» → «Конфиденциальность»", error: true)
+        }
         guard ClaudeAPI.isAvailable else {
             return show("Для рассказа нужен ключ Claude", error: true)
         }

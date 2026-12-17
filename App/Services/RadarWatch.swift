@@ -31,7 +31,7 @@ final class RadarWatch: ObservableObject {
 
     /// Навигатор открыт — следим за камерами.
     func start() {
-        guard watch == nil else { return }
+        guard watch == nil, PrivacySettings.isEnabled(.cameras) else { return }
         watch = CarTripService.shared.$liveCoordinate
             .receive(on: DispatchQueue.main)
             .sink { [weak self] coordinate in

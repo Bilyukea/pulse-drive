@@ -9,7 +9,11 @@ final class AppRouter: ObservableObject {
     static let shared = AppRouter()
     /// Выбранная вкладка нового интерфейса Lab («Поездка», «История», «Карта», «Авто»).
     @Published var selectedTab: MainTab = .trip
-    @Published var navTarget: NavTarget?
+    @Published var navTarget: NavTarget? {
+        didSet { if navTarget == nil { lastDestination = nil } }
+    }
+    /// Куда ведёт навигатор сейчас (с учётом перестроений) — чтобы повторное «Поехали» не строило маршрут заново.
+    private var lastDestination: (lat: Double, lon: Double)?
     /// Новая цель, пока навигатор уже открыт: он перестраивает маршрут, не закрываясь.
     @Published var rerouteTarget: NavTarget?
     /// Голосовая просьба открыть или закрыть видео в навигаторе.
@@ -25,6 +29,14 @@ final class AppRouter: ObservableObject {
     func navigate(name: String, lat: Double, lon: Double) {
         if GoogleNav.isAvailable {
             let target = NavTarget(name: name, lat: lat, lon: lon)
+            // Lab (D, квоты): повторное «Поехали» туда же, пока навигатор уже ведёт, — не новый маршрут.
+            if AppVariant.newInterface, navTarget != nil,
+               let current = lastDestination ?? navTarget.map({ ($0.lat, $0.lon) }),
+               RouteQuotaLog.isSameDestination(current, (lat, lon)) {
+                navMinimized = false
+                return
+            }
+            lastDestination = (lat, lon)
             if navTarget != nil {
                 rerouteTarget = target
             } else {
@@ -113,6 +125,8 @@ final class VoiceSearch: NSObject, ObservableObject {
         }
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.shouldReportPartialResults = true
+        // Облачный разбор выключен — речь распознаётся на iPhone (если он умеет для этого языка).
+        if !PrivacySettings.isEnabled(.cloudVoice) { request.requiresOnDeviceRecognition = true }
         // Распознавание на устройстве обрывало фразу на первой короткой паузе («isFinal» через секунду),
         // поэтому iOS сама выбирает: серверы Apple при связи, модель телефона без неё.
         request.taskHint = .search
@@ -123,6 +137,7 @@ final class VoiceSearch: NSObject, ObservableObject {
         if let polishRecognizer, polishRecognizer.isAvailable {
             let second = SFSpeechAudioBufferRecognitionRequest()
             second.shouldReportPartialResults = true
+            if !PrivacySettings.isEnabled(.cloudVoice) { second.requiresOnDeviceRecognition = true }
             second.taskHint = .search
             second.contextualStrings = hints
             polish = second

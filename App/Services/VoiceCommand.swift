@@ -141,7 +141,7 @@ enum CommandParser {
     static func parse(_ text: String, polish: String = "", savedPlaces: [String], navigating: Bool,
                       near: CLLocationCoordinate2D? = nil,
                       history: [[String: String]] = []) async -> (VoiceCommand, viaClaude: Bool) {
-        if ClaudeAPI.isAvailable,
+        if ClaudeAPI.isAvailable, PrivacySettings.isEnabled(.cloudVoice),
            let command = try? await askClaude(text, polish: polish, savedPlaces: savedPlaces,
                                               navigating: navigating, near: near, history: history) {
             return (command, true)
@@ -151,7 +151,7 @@ enum CommandParser {
 
     /// Поисковый запрос места из фразы — для голосового поиска в «Местах». nil — оставить как распознано.
     static func placeQuery(_ text: String, polish: String, near: CLLocationCoordinate2D?) async -> String? {
-        guard ClaudeAPI.isAvailable,
+        guard ClaudeAPI.isAvailable, PrivacySettings.isEnabled(.cloudVoice),
               let command = try? await askClaude(text, polish: polish, savedPlaces: [], navigating: false, near: near),
               command.action == .navigate,
               let destination = command.destination?.trimmingCharacters(in: .whitespaces),

@@ -40,6 +40,32 @@ enum GoogleNav {
         defaults.set(today, forKey: dayKey)
         defaults.set(routesToday + 1, forKey: countKey)
     }
+
+    // Журнал вызовов маршрутов (Lab, этап D «Квоты»).
+    private static let logKey = "nav.routeLog"
+
+    static var routeLog: RouteQuotaLog {
+        get {
+            guard let data = UserDefaults.standard.data(forKey: logKey),
+                  let log = try? JSONDecoder().decode(RouteQuotaLog.self, from: data) else { return RouteQuotaLog() }
+            return log
+        }
+        set { UserDefaults.standard.set(try? JSONEncoder().encode(newValue), forKey: logKey) }
+    }
+
+    static func logCall(_ call: RouteCall) {
+        guard AppVariant.newInterface else { return }
+        var log = routeLog
+        log.add(call)
+        routeLog = log
+    }
+
+    static func logResult(session: String, result: String) {
+        guard AppVariant.newInterface else { return }
+        var log = routeLog
+        log.finish(session: session, result: result)
+        routeLog = log
+    }
 }
 
 /// Куда ехать.
@@ -96,6 +122,9 @@ final class NavigationModel: NSObject, ObservableObject, GMSNavigatorListener, G
     /// Запись поездки начата навигатором (адаптера не было) — закончим её при выходе.
     private var startedManualTrip = false
     private var routed = false
+    /// Для журнала квот: случайный номер сеанса и причина следующего построения маршрута.
+    private let session = RouteQuotaLog.newSession()
+    private var nextReason: RouteCall.Reason = .start
 
     init(target: NavTarget) {
         self.target = target
@@ -117,6 +146,7 @@ final class NavigationModel: NSObject, ObservableObject, GMSNavigatorListener, G
 
     /// Новый пункт назначения во время навигации (голосом).
     func reroute(to newTarget: NavTarget) {
+        nextReason = .reroute
         target = newTarget
         stops = []
         routed = false
@@ -128,12 +158,14 @@ final class NavigationModel: NSObject, ObservableObject, GMSNavigatorListener, G
 
     /// Заехать по пути: ближайшей промежуточной точкой, конечный пункт не меняется.
     func addStop(_ stop: NavTarget) {
+        nextReason = .addStop
         stops.insert(stop, at: 0)
         routed = false
         startRoute()
     }
 
     func removeStop(_ stop: NavTarget) {
+        nextReason = .removeStop
         stops.removeAll { $0.id == stop.id }
         routed = false
         startRoute()
@@ -244,6 +276,9 @@ final class NavigationModel: NSObject, ObservableObject, GMSNavigatorListener, G
     private func startRoute() {
         guard let mapView, !routed else { return }
         guard GoogleNav.canRoute else {
+            GoogleNav.logCall(RouteCall(at: Date(), reason: nextReason, session: session,
+                                        result: AppVariant.isDemo ? "demo" : "limit", counted: false,
+                                        countAfter: GoogleNav.routesToday))
             phase = .failed(AppVariant.isDemo
                 ? "Демо-режим: маршруты Google выключены"
                 : "Достигнут дневной предел: \(GoogleNav.dailyLimit) маршрутов")
@@ -278,7 +313,11 @@ final class NavigationModel: NSObject, ObservableObject, GMSNavigatorListener, G
         mapView.navigator?.remove(self)
         mapView.navigator?.add(self)
         GoogleNav.countRoute()
+        GoogleNav.logCall(RouteCall(at: Date(), reason: nextReason, session: session, result: "pending",
+                                    counted: true, countAfter: GoogleNav.routesToday))
+        let session = self.session
         mapView.navigator?.setDestinations(waypoints) { [weak self] status in
+            GoogleNav.logResult(session: session, result: status == .OK ? "ok" : "status \(status.rawValue)")
             guard let self else { return }
             guard status == .OK else {
                 self.phase = .failed(Self.describe(status))

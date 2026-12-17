@@ -3,6 +3,37 @@ import SwiftData
 
 /// Настройки машины: адаптер OBD2, автозапуск, параметры, одометр, расход, консоль команд.
 struct CarSettingsView: View {
+    /// Какая часть настроек на экране: всё сразу (рабочая версия) или раздел вкладки «Авто» (Lab, этап D).
+    enum Page: String, CaseIterable, Identifiable {
+        case all, recording, fuel, voice, diagnostics, advanced
+
+        var id: String { rawValue }
+
+        var title: String {
+            switch self {
+            case .all: return "Машина"
+            case .recording: return "Запись поездок"
+            case .fuel: return "Топливо и одометр"
+            case .voice: return "Голос и Siri"
+            case .diagnostics: return "Диагностика"
+            case .advanced: return "Расширенные"
+            }
+        }
+
+        var icon: String {
+            switch self {
+            case .all: return "car"
+            case .recording: return "record.circle"
+            case .fuel: return "fuelpump"
+            case .voice: return "mic"
+            case .diagnostics: return "stethoscope"
+            case .advanced: return "terminal"
+            }
+        }
+    }
+
+    var page: Page = .all
+
     @ObservedObject private var service = CarTripService.shared
     @ObservedObject private var link = OBDLink.shared
     @Query(sort: \CarTrip.start, order: .reverse) private var trips: [CarTrip]
@@ -42,30 +73,50 @@ struct CarSettingsView: View {
 
     var body: some View {
         Form {
-            Section {
-                Toggle("Вести журнал пробегов", isOn: $enabled)
-                    .onChange(of: enabled) { _, on in
-                        if on { Task { _ = await NotificationService.requestAuthorization() } }
-                        service.activate()
+            if page == .all || page == .recording {
+                Section {
+                    Toggle("Вести журнал пробегов", isOn: $enabled)
+                        .onChange(of: enabled) { _, on in
+                            if on { Task { _ = await NotificationService.requestAuthorization() } }
+                            service.activate()
+                        }
+                    Toggle("Уведомление после поездки", isOn: $notify)
+                    if page == .recording {
+                        DisclosureGroup("Подробнее") { Text(Self.journalHelp).font(.footnote).foregroundStyle(.secondary) }
                     }
-                Toggle("Уведомление после поездки", isOn: $notify)
-            } footer: {
-                Text("Приложение само замечает, что машину завели, и пишет поездку в фоне — открывать его не нужно. Важно: если смахнуть Pulse Drive из списка запущенных приложений, автозапуск перестаёт работать, пока приложение не откроют снова.")
+                } footer: {
+                    if page == .all { Text(Self.journalHelp) }
+                }
+                adapterSection
+                locationSection
             }
-
-            adapterSection
-            if link.isReady { liveSection }
-            locationSection
-            parametersSection
-            odometerSection
-            fuelSection
-            voiceSection
-            shortcutSection
-            if link.isReady || service.wakeReport != nil { wakeSection }
-            if link.isReady { consoleSection }
-            if isPaired || !link.log.isEmpty { diagnosticsSection }
+            if page == .all, link.isReady { liveSection }
+            if page == .all || page == .fuel {
+                parametersSection
+                odometerSection
+                fuelSection
+            }
+            if page == .all || page == .voice {
+                voiceSection
+                shortcutSection
+            }
+            if page == .diagnostics {
+                if link.isReady { liveSection }
+                Section {
+                    NavigationLink { DiagnosticsView() } label: {
+                        Label("Заявленные и прочитанные параметры", systemImage: "list.bullet.rectangle")
+                    }
+                }
+            }
+            if page == .all || page == .advanced {
+                if link.isReady || service.wakeReport != nil { wakeSection }
+                if link.isReady { consoleSection }
+            }
+            if page == .all || page == .diagnostics || page == .advanced {
+                if isPaired || !link.log.isEmpty { diagnosticsSection }
+            }
         }
-        .navigationTitle("Машина")
+        .navigationTitle(page.title)
         .navigationBarTitleDisplayMode(.inline)
         .onDisappear { link.stopScan() }
         .confirmationDialog("Забыть адаптер?", isPresented: $showForget, titleVisibility: .visible) {
@@ -77,6 +128,8 @@ struct CarSettingsView: View {
             Text("Журнал перестанет записывать поездки, пока адаптер не сопрягут заново. Записанные поездки останутся.")
         }
     }
+
+    static let journalHelp = "Приложение само замечает, что машину завели, и пишет поездку в фоне — открывать его не нужно. Важно: если смахнуть Pulse Drive из списка запущенных приложений, автозапуск перестаёт работать, пока приложение не откроют снова."
 
     // MARK: - Адаптер
 

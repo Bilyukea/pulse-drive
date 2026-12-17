@@ -68,7 +68,7 @@ struct RootView: View {
             NavigationStack { CarPlacesView() }
                 .tabItem { Label("Карта", systemImage: "map") }
                 .tag(MainTab.map)
-            NavigationStack { CarSettingsView() }
+            NavigationStack { AutoView() }
                 .tabItem { Label("Авто", systemImage: "car") }
                 .tag(MainTab.auto)
             #if LAB

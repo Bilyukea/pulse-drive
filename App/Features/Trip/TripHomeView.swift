@@ -112,15 +112,23 @@ struct TripHomeView: View {
             }
         }
         if let spot = parkings.first {
-            card {
-                VStack(alignment: .leading, spacing: 4) {
-                    Label("Парковка", systemImage: "parkingsign.circle").font(.headline)
-                    Text(spot.address.isEmpty ? "Точка на карте" : spot.address).font(.subheadline)
-                    Text(spot.date, format: .dateTime.day().month().hour().minute())
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+            NavigationLink { ParkingDetailView(spot: spot) } label: {
+                card {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Label("Парковка", systemImage: "parkingsign.circle").font(.headline)
+                            Text(spot.address.isEmpty ? "Точка на карте" : spot.address).font(.subheadline)
+                            Text(CarPlacesView.parkingDetails(spot)).font(.caption).foregroundStyle(.secondary)
+                            Text(spot.date, format: .dateTime.day().month().hour().minute())
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.right").foregroundStyle(.secondary)
+                    }
                 }
             }
+            .buttonStyle(.plain)
         }
         if let trip = trips.first {
             Button { openedTrip = trip } label: {

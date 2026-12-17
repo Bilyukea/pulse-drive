@@ -483,6 +483,8 @@ final class CarTripService: NSObject, ObservableObject, CLLocationManagerDelegat
 
     /// Движок начал поездку.
     private func began(manual: Bool) {
+        // Lab (D): машина поехала — напоминание об оплате парковки больше не нужно.
+        if AppVariant.newInterface { Task { @MainActor in ParkingReminders.cancelLatest() } }
         isRecording = true
         isManual = manual
         liveStart = draft?.start
@@ -546,16 +548,24 @@ final class CarTripService: NSObject, ObservableObject, CLLocationManagerDelegat
     /// Запомнить, что машина оставлена в текущей точке (кнопка «Я припарковался здесь»).
     func saveParkingHere() {
         guard let coordinate = liveCoordinate else { return }
-        parkHere(lat: coordinate.latitude, lon: coordinate.longitude, automatic: false, date: Date())
+        parkHere(lat: coordinate.latitude, lon: coordinate.longitude, automatic: false, date: Date(), accuracy: liveAccuracy)
     }
 
     /// Новое место парковки; старые храним только последние 20.
-    private func parkHere(lat: Double, lon: Double, automatic: Bool, date: Date) {
+    private func parkHere(lat: Double, lon: Double, automatic: Bool, date: Date, accuracy: Double? = nil) {
         let uid = UUID().uuidString
         Task { @MainActor in
             let context = MainStore.shared.container.mainContext
+            if AppVariant.newInterface, automatic {
+                // Lab (D): запоздавшая автоматическая точка не заменяет свежую ручную парковку.
+                var latest = FetchDescriptor<ParkingSpot>(sortBy: [SortDescriptor(\.date, order: .reverse)])
+                latest.fetchLimit = 1
+                let last = (try? context.fetch(latest))?.first
+                guard ParkingRules.shouldSaveAutomatic(at: date, latest: last.map { ($0.date, $0.automatic) }) else { return }
+            }
             let spot = ParkingSpot(lat: lat, lon: lon, automatic: automatic, date: date)
             spot.uid = uid
+            spot.accuracy = accuracy
             context.insert(spot)
             let all = (try? context.fetch(FetchDescriptor<ParkingSpot>(sortBy: [SortDescriptor(\.date, order: .reverse)]))) ?? []
             for old in all.dropFirst(20) { context.delete(old) }
