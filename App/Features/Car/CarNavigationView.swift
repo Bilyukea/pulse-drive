@@ -85,7 +85,8 @@ struct NavStep: Equatable {
 }
 
 /// Состояние навигации для SwiftUI-оверлея.
-final class NavigationModel: NSObject, ObservableObject, GMSNavigatorListener, GMSMapViewDelegate {
+final class NavigationModel: NSObject, ObservableObject, GMSNavigatorListener, GMSMapViewDelegate,
+                             GMSRoadSnappedLocationProviderListener {
     enum Phase: Equatable {
         case starting
         case guiding
@@ -111,6 +112,13 @@ final class NavigationModel: NSObject, ObservableObject, GMSNavigatorListener, G
     private var theme = 0
     private var cameraMarkers: [Int: GMSMarker] = [:]
     private var searchMarkers: [GMSMarker] = []
+    // Lab: пройденная часть маршрута серым и масштаб по скорости.
+    private var traveled = TraveledPath()
+    private var traveledLine: GMSPolyline?
+    private var speedZoom = SpeedZoom()
+    private var snappedListening = false
+    /// Подход к манёвру (его отмечает экран навигатора) — карта чуть ближе.
+    var maneuverClose = false
     @Published private(set) var target: NavTarget
     /// Промежуточные точки — заезды по пути; конечный пункт остаётся `target`.
     @Published private(set) var stops: [NavTarget] = []
@@ -203,6 +211,53 @@ final class NavigationModel: NSObject, ObservableObject, GMSNavigatorListener, G
     /// Вернуть камеру к машине.
     func recenter() {
         mapView?.cameraMode = .following
+    }
+
+    /// Масштаб по скорости выключен — камера навигатора выбирает масштаб сама.
+    func setSpeedZoom(_ on: Bool) {
+        speedZoom = SpeedZoom()
+        if !on { mapView?.followingZoomLevel = GMSNavigationNoFollowingZoomLevel }
+    }
+
+    /// Lab: слушать положение на дороге (для пройденного участка и масштаба по скорости).
+    private func startSnappedUpdates() {
+        guard AppVariant.newInterface, !snappedListening, let provider = mapView?.roadSnappedLocationProvider else { return }
+        provider.add(self)
+        provider.startUpdatingLocation()
+        snappedListening = true
+    }
+
+    private func stopSnappedUpdates() {
+        guard snappedListening, let provider = mapView?.roadSnappedLocationProvider else { return }
+        provider.remove(self)
+        provider.stopUpdatingLocation()
+        snappedListening = false
+    }
+
+    func locationProvider(_ locationProvider: GMSRoadSnappedLocationProvider, didUpdate location: CLLocation) {
+        guard let mapView, phase == .guiding else { return }
+        // Пройденный участок — серой линией поверх синей линии маршрута.
+        if traveled.add(lat: location.coordinate.latitude, lon: location.coordinate.longitude) {
+            let path = GMSMutablePath()
+            for point in traveled.points { path.add(CLLocationCoordinate2D(latitude: point.lat, longitude: point.lon)) }
+            if let line = traveledLine {
+                line.path = path
+            } else {
+                let line = GMSPolyline(path: path)
+                line.strokeColor = UIColor(white: 0.55, alpha: 0.95)
+                line.strokeWidth = 9
+                line.zIndex = 1000
+                line.map = mapView
+                traveledLine = line
+            }
+        }
+        // Масштаб по скорости — только когда камера следует за машиной и настройка включена.
+        let enabled = UserDefaults.standard.object(forKey: "nav.speedZoom") as? Bool ?? true
+        guard enabled, mapView.cameraMode == .following else { return }
+        let kmh = location.speed >= 0 ? location.speed * 3.6 : CarTripService.shared.liveSpeed
+        if let zoom = speedZoom.update(speedKmh: kmh, maneuverClose: maneuverClose, now: Date()) {
+            mapView.followingZoomLevel = zoom
+        }
     }
 
     /// Голосовые подсказки Google: 0 — без звука, 1 — только важные (пробки, аварии, радары), 2 — все.
@@ -328,6 +383,7 @@ final class NavigationModel: NSObject, ObservableObject, GMSNavigatorListener, G
             mapView.followingPerspective = UserDefaults.standard.bool(forKey: "nav.northUp") ? .topDownNorthUp : .tilted
             mapView.cameraMode = .following
             self.phase = .guiding
+            self.startSnappedUpdates()
             self.updateRemaining()
             self.refreshElevation()
             // Без адаптера поездка в журнал пишется по GPS.
@@ -350,6 +406,9 @@ final class NavigationModel: NSObject, ObservableObject, GMSNavigatorListener, G
     /// Выход из навигатора.
     func finish() {
         elevationTask?.cancel()
+        stopSnappedUpdates()
+        traveledLine?.map = nil
+        traveledLine = nil
         if let navigator = mapView?.navigator {
             navigator.isGuidanceActive = false
             navigator.clearDestinations()
@@ -668,6 +727,8 @@ struct CarNavigationView: View {
     /// Режим «поиск»: страница YouTube на весь экран. Иначе «просмотр»: окно только с роликом.
     @State private var videoFull = true
     @AppStorage("nav.northUp") private var northUp = false
+    /// Lab: масштаб карты по скорости (быстрее — дальше, у манёвра — ближе).
+    @AppStorage("nav.speedZoom") private var speedZoom = true
     /// Голосовые подсказки: 0 — без звука, 1 — только важные, 2 — все.
     @AppStorage("nav.voice") private var voiceLevel = 2
     /// Вид карты: 0 — схема, 1 — спутник, 2 — гибрид, 3 — рельеф.
@@ -1063,6 +1124,14 @@ struct CarNavigationView: View {
                     model.setNorthUp(northUp)
                     revealPanel()
                 }
+                if AppVariant.newInterface {
+                    panelButton(speedZoom ? "plus.magnifyingglass" : "minus.magnifyingglass",
+                                speedZoom ? "По скорости" : "Масштаб: авто", label: "Масштаб карты по скорости") {
+                        speedZoom.toggle()
+                        model.setSpeedZoom(speedZoom)
+                        revealPanel()
+                    }
+                }
                 mapMenu
                 Spacer(minLength: 0)
             }
@@ -1202,6 +1271,7 @@ struct CarNavigationView: View {
         let collapsed = collapse.update(stepID: model.phase == .guiding ? id : nil, meters: step?.meters, speedKmh: speed)
         guard collapsed != gaugesCollapsed else { return }
         gaugesCollapsed = collapsed
+        model.maneuverClose = collapsed
         if collapsed {
             AudioCoordinator.shared.began(.navigation)
         } else {

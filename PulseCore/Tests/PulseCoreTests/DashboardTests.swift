@@ -196,3 +196,37 @@ final class TripSummaryTests: XCTestCase {
         XCTAssertNil(summary.cost)
     }
 }
+
+final class NavigatorMapTests: XCTestCase {
+    private let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+
+    func testZoomFollowsSpeedWithHysteresis() {
+        var zoom = SpeedZoom()
+        XCTAssertEqual(zoom.update(speedKmh: 30, maneuverClose: false, now: t0), 17.25)
+        XCTAssertNil(zoom.update(speedKmh: 47, maneuverClose: false, now: t0.addingTimeInterval(10)),
+                     "чуть выше границы 45 — не меняем")
+        XCTAssertEqual(zoom.update(speedKmh: 55, maneuverClose: false, now: t0.addingTimeInterval(20)), 16.5)
+        XCTAssertNil(zoom.update(speedKmh: 43, maneuverClose: false, now: t0.addingTimeInterval(30)),
+                     "чуть ниже 45 — не меняем")
+        XCTAssertEqual(zoom.update(speedKmh: 35, maneuverClose: false, now: t0.addingTimeInterval(40)), 17.25)
+        XCTAssertEqual(zoom.update(speedKmh: 130, maneuverClose: false, now: t0.addingTimeInterval(41)), nil,
+                       "не чаще раза в 4 секунды")
+        XCTAssertEqual(zoom.update(speedKmh: 130, maneuverClose: false, now: t0.addingTimeInterval(45)), 15)
+    }
+
+    func testZoomInNearManeuver() {
+        var zoom = SpeedZoom()
+        XCTAssertEqual(zoom.update(speedKmh: 60, maneuverClose: false, now: t0), 16.5)
+        XCTAssertEqual(zoom.update(speedKmh: 60, maneuverClose: true, now: t0.addingTimeInterval(1)), 17.25)
+        XCTAssertEqual(zoom.update(speedKmh: 60, maneuverClose: false, now: t0.addingTimeInterval(2)), 16.5)
+        XCTAssertNil(zoom.update(speedKmh: nil, maneuverClose: false, now: t0.addingTimeInterval(3)))
+    }
+
+    func testTraveledPathSkipsJitter() {
+        var path = TraveledPath()
+        XCTAssertTrue(path.add(lat: 0, lon: 0))
+        XCTAssertFalse(path.add(lat: 0.00001, lon: 0), "≈1 м — пропускаем")
+        XCTAssertTrue(path.add(lat: 0.0001, lon: 0), "≈11 м — добавляем")
+        XCTAssertEqual(path.points.count, 2)
+    }
+}

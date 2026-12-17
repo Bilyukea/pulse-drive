@@ -415,3 +415,81 @@ struct TripSummary: Equatable, Identifiable {
         dismissedID != id && now.timeIntervalSince(end) < 2 * 3600
     }
 }
+
+/// Масштаб карты навигатора по скорости (Lab): медленно — ближе, быстро — дальше, у манёвра — ближе.
+/// Полосы с запасом и не чаще раза в несколько секунд, чтобы карта не «дышала» на границе.
+struct SpeedZoom {
+    struct Band {
+        var upToKmh: Double
+        var zoom: Float
+    }
+
+    static let bands: [Band] = [
+        Band(upToKmh: 20, zoom: 18),
+        Band(upToKmh: 45, zoom: 17.25),
+        Band(upToKmh: 70, zoom: 16.5),
+        Band(upToKmh: 100, zoom: 15.75),
+        Band(upToKmh: .infinity, zoom: 15),
+    ]
+
+    var margin: Double = 5
+    var minInterval: TimeInterval = 4
+    /// На подходе к манёвру — на столько ближе.
+    var maneuverBoost: Float = 0.75
+
+    private(set) var band: Int?
+    private(set) var applied: Float?
+    private var changedAt: Date?
+
+    init() {}
+
+    static func bandIndex(for kmh: Double) -> Int {
+        bands.firstIndex { kmh <= $0.upToKmh } ?? bands.count - 1
+    }
+
+    /// Новый масштаб, если его пора поменять; nil — оставить как есть.
+    mutating func update(speedKmh: Double?, maneuverClose: Bool, now: Date) -> Float? {
+        if let speedKmh, speedKmh >= 0 {
+            let target = Self.bandIndex(for: speedKmh)
+            if let current = band, target != current {
+                let waited = changedAt.map { now.timeIntervalSince($0) >= minInterval } ?? true
+                // Быстрее — только когда скорость заметно выше верхней границы текущей полосы;
+                // медленнее — когда заметно ниже нижней.
+                let clear = target > current
+                    ? speedKmh > Self.bands[current].upToKmh + margin
+                    : speedKmh < (current > 0 ? Self.bands[current - 1].upToKmh : 0) - margin
+                if waited, clear {
+                    band = target
+                    changedAt = now
+                }
+            } else if band == nil {
+                band = target
+                changedAt = now
+            }
+        }
+        guard let band else { return nil }
+        let zoom = min(Self.bands[band].zoom + (maneuverClose ? maneuverBoost : 0), 18.5)
+        guard zoom != applied else { return nil }
+        applied = zoom
+        return zoom
+    }
+}
+
+/// Пройденная часть маршрута (Lab): точки, где машина уже проехала, с прореживанием по расстоянию.
+struct TraveledPath {
+    var minStepMeters: Double = 5
+    private(set) var points: [(lat: Double, lon: Double)] = []
+
+    init() {}
+
+    /// true — точка добавлена (линию стоит перерисовать).
+    @discardableResult
+    mutating func add(lat: Double, lon: Double) -> Bool {
+        if let last = points.last,
+           OBDMath.haversineKm(lat1: last.lat, lon1: last.lon, lat2: lat, lon2: lon) * 1000 < minStepMeters {
+            return false
+        }
+        points.append((lat, lon))
+        return true
+    }
+}
