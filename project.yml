@@ -124,6 +124,21 @@ targets:
         TARGETED_DEVICE_FAMILY: "1"
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) LAB
 
+  # Снимки экранов Lab на симуляторе (приёмка этапа C): запускает приложение Lab с искусственными данными.
+  PulseDriveLabUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: LabUITests
+    dependencies:
+      - target: PulseDriveLab
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: pl.bilyukea.pulsedrive.lab.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        TARGETED_DEVICE_FAMILY: "1"
+        TEST_TARGET_NAME: PulseDriveLab
+
 schemes:
   PulseDriveLabTests:
     build:
@@ -131,3 +146,10 @@ schemes:
         PulseDriveLabTests: [test]
     test:
       targets: [PulseDriveLabTests]
+  PulseDriveLabScreenshots:
+    build:
+      targets:
+        PulseDriveLab: all
+        PulseDriveLabUITests: [test]
+    test:
+      targets: [PulseDriveLabUITests]

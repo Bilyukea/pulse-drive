@@ -184,9 +184,11 @@ final class CarTripService: NSObject, ObservableObject, CLLocationManagerDelegat
         values[.fuelLevel] = liveFuelLevel
         values[.voltage] = liveVoltage
         values[.load] = liveLoad
-        return LiveSnapshot(values: values, stamps: liveStamps, linkUp: link.isReady,
+        return LiveSnapshot(values: values, stamps: liveStamps, linkUp: screenshotLinkUp ?? link.isReady,
                             gpsSpeedKmh: liveGPSSpeed, gpsAt: liveGPSAt)
     }
+    /// Только для снимков экрана Lab: «адаптер на связи» без адаптера.
+    private var screenshotLinkUp: Bool?
 
     private let link = OBDLink.shared
     /// Жизненный цикл поездки (PulseCore): когда начать, когда закончить, что накопить.
@@ -593,6 +595,7 @@ final class CarTripService: NSObject, ObservableObject, CLLocationManagerDelegat
     /// Экран приборов открыт: GPS нужен и без записи поездки.
     func startMonitoring() {
         monitorCount += 1
+        if LabScreenshot.isActive { return }
         refreshLocationAccess()
         startLocation()
     }
@@ -1179,3 +1182,39 @@ final class CarTripService: NSObject, ObservableObject, CLLocationManagerDelegat
         }
     }
 }
+
+#if LAB
+extension CarTripService {
+    /// Снимки экрана Lab: искусственное состояние (без адаптера, GPS и реальных мест).
+    func applyScreenshot(_ state: LabScreenshot.State) {
+        let future = Date().addingTimeInterval(24 * 3600)
+        pollToken += 1
+        screenshotLinkUp = state.obd
+        liveStamps = [:]
+        if state.obd {
+            liveSpeed = state.speed
+            liveRPM = state.speed > 0 ? 2100 : 780
+            liveFuelRate = state.speed > 0 ? 6.4 : 0.8
+            liveCoolant = 89
+            liveVoltage = 14.1
+            for param in LiveParam.allCases { liveStamps[param] = future }
+            liveFuelLevel = nil
+            liveStamps[.fuelLevel] = nil
+        } else {
+            liveSpeed = nil
+            liveRPM = nil
+            liveFuelRate = nil
+        }
+        liveGPSSpeed = state.speed
+        liveGPSAt = future
+        isRecording = state.recording
+        isManual = state.recording && !state.obd
+        liveStart = state.recording ? Date().addingTimeInterval(-23 * 60) : nil
+        liveDistanceKm = state.recording ? 14.6 : 0
+        liveFuelLiters = state.recording && state.obd ? 1.07 : nil
+        status = state.recording ? "Идёт запись поездки" : "Демо: снимок экрана"
+        if let summary = state.summary { lastSummary = summary }
+    }
+}
+#endif
+

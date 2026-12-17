@@ -26,13 +26,14 @@ struct TripHomeView: View {
     @State private var confirmStop = false
     @State private var openedTrip: CarTrip?
     @State private var position: MapCameraPosition = .userLocation(followsHeading: false, fallback: .automatic)
+    @Environment(\.modelContext) private var context
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { timeline in
             let now = timeline.date
             let snapshot = service.snapshot
             let speed = SpeedReading.resolve(snapshot, now: now)
-            let screen = TripScreen.resolve(
+            let screen = LabScreenshot.forcedScreen ?? TripScreen.resolve(
                 navigationActive: router.navTarget != nil,
                 recording: service.isRecording,
                 moving: (speed?.kmh ?? 0) > 3,
@@ -60,6 +61,13 @@ struct TripHomeView: View {
         .onAppear {
             service.startMonitoring()
             service.wake()
+            #if LAB
+            if let state = LabScreenshot.state {
+                LabScreenshot.seed(into: context)
+                service.applyScreenshot(state)
+                if state.screen == .navigation { router.navStatus = "15:34 · 9 мин · 3,5 км" }
+            }
+            #endif
         }
         .onDisappear { service.stopMonitoring() }
         .confirmationDialog("Закончить поездку?", isPresented: $confirmStop, titleVisibility: .visible) {
@@ -196,7 +204,7 @@ struct TripHomeView: View {
     private func navigation(speed: SpeedReading?) -> some View {
         card {
             VStack(alignment: .leading, spacing: 6) {
-                Label(router.navTarget?.name ?? "Маршрут", systemImage: "arrow.triangle.turn.up.right.circle.fill")
+                Label(router.navTarget?.name ?? (LabScreenshot.isActive ? "Пример: Рынок" : "Маршрут"), systemImage: "arrow.triangle.turn.up.right.circle.fill")
                     .font(.title3.weight(.bold))
                 if !router.navStatus.isEmpty {
                     Text(router.navStatus).font(.headline.monospacedDigit())
