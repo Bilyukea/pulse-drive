@@ -65,18 +65,12 @@ final class CarTrip {
 
     /// Пробег поездки, км: ручная правка → разница одометра → скорость с адаптера → GPS.
     var distanceKm: Double {
-        if let distanceManualKm { return distanceManualKm }
-        if let odoStartKm, let odoEndKm, odoEndKm >= odoStartKm, odoEndKm - odoStartKm < 3000 {
-            // Одометр считает целыми километрами: на коротких поездках расчёт точнее.
-            let byOdo = odoEndKm - odoStartKm
-            let computed = distanceComputedKm
-            return abs(byOdo - computed) <= 1.5 ? computed : byOdo
-        }
-        return distanceComputedKm
+        TripDistance.best(manualKm: distanceManualKm, odoStartKm: odoStartKm, odoEndKm: odoEndKm,
+                          computedKm: distanceComputedKm)
     }
 
     /// Расчётный пробег без одометра и ручных правок.
-    var distanceComputedKm: Double { distanceObdKm > 0 ? distanceObdKm : distanceGpsKm }
+    var distanceComputedKm: Double { TripDistance.computed(obdKm: distanceObdKm, gpsKm: distanceGpsKm) }
 
     /// Адаптер и GPS расходятся больше чем на 5 % (и больше чем на 300 м).
     var distanceMismatch: Bool {
@@ -95,5 +89,51 @@ final class CarTrip {
     func fuelPer100(factor: Double) -> Double? {
         guard let liters = fuel(factor: factor), distanceKm >= 0.5 else { return nil }
         return liters / distanceKm * 100
+    }
+}
+
+extension CarTrip {
+    /// Перенести в модель готовую запись из PulseCore. Места (откуда и куда) и заметка берутся из записи,
+    /// только если там они есть.
+    func fill(from record: TripRecord) {
+        uid = record.uid
+        start = record.start
+        end = record.end
+        distanceObdKm = record.distanceObdKm
+        distanceGpsKm = record.distanceGpsKm
+        distanceManualKm = record.distanceManualKm
+        fuelLiters = record.fuelLiters
+        maxSpeed = record.maxSpeed
+        odoStartKm = record.odoStartKm
+        odoEndKm = record.odoEndKm
+        coolantC = record.coolantC
+        fuelLevelStart = record.fuelLevelStart
+        fuelLevelEnd = record.fuelLevelEnd
+        track = record.track
+        speeds = record.speeds
+        samples = record.samples
+        gpsOnly = record.gpsOnly
+        if !record.note.isEmpty { note = record.note }
+    }
+
+    /// Запись PulseCore с данными этой поездки (для склейки и проверок).
+    var record: TripRecord {
+        var record = TripRecord(uid: uid, start: start, end: end)
+        record.distanceObdKm = distanceObdKm
+        record.distanceGpsKm = distanceGpsKm
+        record.distanceManualKm = distanceManualKm
+        record.fuelLiters = fuelLiters
+        record.maxSpeed = maxSpeed
+        record.odoStartKm = odoStartKm
+        record.odoEndKm = odoEndKm
+        record.coolantC = coolantC
+        record.fuelLevelStart = fuelLevelStart
+        record.fuelLevelEnd = fuelLevelEnd
+        record.track = track
+        record.speeds = speeds
+        record.samples = samples
+        record.gpsOnly = gpsOnly
+        record.note = note
+        return record
     }
 }

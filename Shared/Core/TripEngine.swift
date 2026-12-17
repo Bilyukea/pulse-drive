@@ -168,6 +168,13 @@ struct TripEngine {
         return []
     }
 
+    /// Дописать в текущую поездку то, что пришло позже (например, одометр в начале).
+    mutating func update(_ change: (inout TripDraft) -> Void) {
+        guard var current = draft else { return }
+        change(&current)
+        draft = current
+    }
+
     // MARK: - Топливо
 
     /// Сколько литров списать из расчётного остатка в баке с прошлого вызова (с поправочным коэффициентом).
