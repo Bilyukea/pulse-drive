@@ -72,6 +72,18 @@ final class QueueTests: XCTestCase {
         XCTAssertTrue(queue.load().trips.isEmpty)
     }
 
+    func testFuelPriceAtTripTimeIsStored() throws {
+        let queue = TripQueue(folder: folder)
+        let journal = FakeJournal()
+        var trip = finishedTrip()
+        trip.fuelPrice = 6.29
+        try queue.put(trip)
+        guard case let .inserted(record) = TripCommit.commit(queue.load().trips[0], queue: queue, journal: journal, minKm: 0.3) else {
+            return XCTFail("не записана")
+        }
+        XCTAssertEqual(record.fuelPrice, 6.29)
+    }
+
     func testQueueSurvivesRelaunch() throws {
         let trip = finishedTrip(km: 3)
         try TripQueue(folder: folder).put(trip)

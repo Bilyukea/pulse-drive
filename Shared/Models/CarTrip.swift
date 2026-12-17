@@ -39,6 +39,8 @@ final class CarTrip {
     var gpsOnly: Bool = false
     /// Участки пробега (адаптер / GPS): [TripSegment] в JSON. Пусто — поездка записана до Lab 0.2.
     var segmentsData: Data = Data()
+    /// Цена топлива за литр на момент поездки (Lab 0.4); nil — поездка старше или цена не была введена.
+    var fuelPrice: Double?
 
     init(start: Date = Date(), end: Date = Date()) {
         self.start = start
@@ -126,6 +128,7 @@ extension CarTrip {
         samples = record.samples
         gpsOnly = record.gpsOnly
         segments = record.segments
+        fuelPrice = record.fuelPrice ?? fuelPrice
         if !record.note.isEmpty { note = record.note }
         if !record.startPlace.isEmpty { startPlace = record.startPlace }
         if !record.endPlace.isEmpty { endPlace = record.endPlace }
@@ -152,6 +155,7 @@ extension CarTrip {
         record.startPlace = startPlace
         record.endPlace = endPlace
         record.segments = segments
+        record.fuelPrice = fuelPrice
         return record
     }
 }

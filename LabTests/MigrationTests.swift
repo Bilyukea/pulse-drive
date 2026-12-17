@@ -2,9 +2,27 @@ import Foundation
 import SwiftData
 import XCTest
 
-/// Схема базы версии 1.7 (рабочая Pulse Drive до Lab 0.2) — копия модели поездки без полей, добавленных позже.
-/// Места и парковки с тех пор не менялись.
+/// Схема базы версии 1.7 (рабочая Pulse Drive до Lab 0.2) — копии моделей поездки и парковки без полей,
+/// добавленных позже. Места с тех пор не менялись.
 enum Schema17 {
+    @Model
+    final class ParkingSpot {
+        var uid: String = UUID().uuidString
+        var date: Date = Date()
+        var lat: Double = 0
+        var lon: Double = 0
+        var address: String = ""
+        var note: String = ""
+        var automatic: Bool = false
+
+        init(lat: Double, lon: Double, automatic: Bool, date: Date = Date()) {
+            self.lat = lat
+            self.lon = lon
+            self.automatic = automatic
+            self.date = date
+        }
+    }
+
     @Model
     final class CarTrip {
         var uid: String = UUID().uuidString
@@ -47,7 +65,7 @@ final class MigrationTests: XCTestCase {
 
         // 1. Искусственная база версии 1.7: две поездки (адаптер и только GPS), место и парковка.
         do {
-            let oldSchema = Schema([Schema17.CarTrip.self, SavedPlace.self, ParkingSpot.self])
+            let oldSchema = Schema([Schema17.CarTrip.self, SavedPlace.self, Schema17.ParkingSpot.self])
             let configuration = ModelConfiguration(schema: oldSchema, url: url, cloudKitDatabase: .none)
             let container = try ModelContainer(for: oldSchema, configurations: [configuration])
             let context = container.mainContext
@@ -65,7 +83,9 @@ final class MigrationTests: XCTestCase {
             context.insert(obd)
             context.insert(gps)
             context.insert(SavedPlace(name: "Работа", address: "—", lat: 0, lon: 0, category: "work"))
-            context.insert(ParkingSpot(lat: 0, lon: 0, automatic: true, date: base))
+            let spot = Schema17.ParkingSpot(lat: 0, lon: 0, automatic: false, date: base)
+            spot.note = "этаж -2"
+            context.insert(spot)
             try context.save()
         }
 
@@ -76,11 +96,17 @@ final class MigrationTests: XCTestCase {
         let trips = try context.fetch(FetchDescriptor<CarTrip>(sortBy: [SortDescriptor(\.start)]))
         XCTAssertEqual(trips.count, 2)
         XCTAssertEqual(try context.fetchCount(FetchDescriptor<SavedPlace>()), 1)
-        XCTAssertEqual(try context.fetchCount(FetchDescriptor<ParkingSpot>()), 1)
+        let spots = try context.fetch(FetchDescriptor<ParkingSpot>())
+        XCTAssertEqual(spots.count, 1)
+        XCTAssertEqual(spots.first?.note, "этаж -2", "ручная заметка сохранилась")
+        XCTAssertEqual(spots.first?.floor, "")
+        XCTAssertNil(spots.first?.paidUntil)
+        XCTAssertNil(spots.first?.photo)
 
         let obd = trips[0], gps = trips[1]
         XCTAssertEqual(obd.uid, "trip-obd")
         XCTAssertTrue(obd.segments.isEmpty, "старая поездка — без участков")
+        XCTAssertNil(obd.fuelPrice, "цены на момент старой поездки нет")
         XCTAssertEqual(obd.distanceKm, 21.4, accuracy: 1e-9, "пробег старой поездки не изменился")
         XCTAssertEqual(obd.fuelPer100(factor: 1) ?? 0, 1.6 / 21.4 * 100, accuracy: 1e-9)
         XCTAssertEqual(obd.note, "заметка")

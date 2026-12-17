@@ -13,6 +13,8 @@ struct PendingTrip: Codable {
     var odometerDone: Bool
     var attempts = 0
     var lastError: String?
+    /// Цена топлива за литр на момент окончания поездки (для стоимости в истории).
+    var fuelPrice: Double?
 
     init(draft: TripDraft, reason: TripEndReason, finishedAt: Date, needsOdometer: Bool) {
         id = draft.tripID ?? UUID().uuidString
@@ -100,7 +102,8 @@ enum TripCommit {
 
     /// Записать поездку из очереди в журнал. Файл очереди удаляется только после подтверждённой записи.
     static func commit(_ pending: PendingTrip, queue: TripQueue, journal: TripJournal, minKm: Double) -> Outcome {
-        let record = TripRecord(draft: pending.draft, uid: pending.id, odoEnd: pending.odoEnd)
+        var record = TripRecord(draft: pending.draft, uid: pending.id, odoEnd: pending.odoEnd)
+        record.fuelPrice = pending.fuelPrice
         guard record.isLongEnough(minKm: minKm) else {
             try? queue.remove(id: pending.id)
             return .tooShort

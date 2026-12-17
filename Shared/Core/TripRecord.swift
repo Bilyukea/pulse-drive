@@ -43,6 +43,8 @@ struct TripRecord: Equatable {
     var endPlace = ""
     /// Участки пробега; пусто — поездка записана до Lab 0.2.
     var segments: [TripSegment] = []
+    /// Цена топлива за литр на момент поездки.
+    var fuelPrice: Double?
 
     static let trackLimit = 3000
     static let speedLimit = 1200

@@ -510,6 +510,8 @@ final class CarTripService: NSObject, ObservableObject, CLLocationManagerDelegat
         let query = reason == .recovered ? nil : CarPrefs.selectedOdometerQuery
         let wantsOdometer = query != nil && canBus && link.isReady
         var pending = PendingTrip(draft: finished, reason: reason, finishedAt: Date(), needsOdometer: wantsOdometer)
+        let price = UserDefaults.standard.double(forKey: CarPrefs.fuelPrice)
+        pending.fuelPrice = price > 0 ? price : nil
         let record = TripRecord(draft: finished, uid: pending.id, odoEnd: nil)
         lastSummary = TripSummary(record: record, reason: reason, fuelFactor: CarPrefs.fuelCorrection,
                                   fuelPrice: UserDefaults.standard.double(forKey: CarPrefs.fuelPrice),
