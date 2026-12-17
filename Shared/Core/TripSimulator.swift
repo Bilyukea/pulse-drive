@@ -42,6 +42,9 @@ struct TripSimulator {
     /// Черновик в том виде, в каком он лежит на диске (последнее сохранение).
     private(set) var savedDraft: Data?
     private(set) var appRestarts = 0
+    /// Все события, поданные в движок, — в формате сырой записи (для проверки воспроизведения).
+    private(set) var events: [RawEvent] = []
+    let startDate: Date
     var fuelCorrection = 1.0
 
     private var lat = 0.0
@@ -54,6 +57,7 @@ struct TripSimulator {
          start: Date = Date(timeIntervalSince1970: 1_800_000_000)) {
         engine = TripEngine(config: config)
         now = start
+        startDate = start
     }
 
     /// Пробег по всем законченным поездкам, км.
@@ -80,13 +84,17 @@ struct TripSimulator {
             }
             engine = fresh
         case .startManual:
+            events.append(.startManual(t: elapsed))
             apply(engine.startManual(at: now))
         case .stop:
+            events.append(.stop(t: elapsed))
             apply(engine.stop(at: now))
         }
     }
 
     // MARK: - Внутреннее
+
+    private var elapsed: Double { now.timeIntervalSince(startDate) }
 
     private mutating func advance(kmh: Double) {
         now = now.addingTimeInterval(1)
@@ -99,18 +107,23 @@ struct TripSimulator {
         case .engineRunning:
             linkUp = true
             let reading = OBDReading(rpm: 800 + kmh * 25, speed: kmh, maf: 2 + kmh * 0.08)
+            events.append(.obd(t: elapsed, rpm: reading.rpm, speed: reading.speed, maf: reading.maf, coolant: nil, fuelLevel: nil))
             apply(engine.obd(reading, at: now))
         case .engineOff:
             linkUp = true
+            events.append(.obd(t: elapsed, rpm: nil, speed: nil, maf: nil, coolant: nil, fuelLevel: nil))
             apply(engine.obd(OBDReading(), at: now))
         case .disconnected:
             if linkUp {
                 linkUp = false
+                events.append(.linkLost(t: elapsed))
                 apply(engine.linkLost(at: now))
             }
         }
         if gps {
-            apply(engine.gps(GPSFix(lat: lat, lon: 0, accuracy: 5, speed: kmh / 3.6, altitude: 200, at: now)))
+            let fix = GPSFix(lat: lat, lon: 0, accuracy: 5, speed: kmh / 3.6, altitude: 200, at: now)
+            events.append(.gps(t: elapsed, lat: fix.lat, lon: fix.lon, accuracy: fix.accuracy, speed: fix.speed, altitude: fix.altitude))
+            apply(engine.gps(fix))
         }
         apply(engine.tick(at: now))
         fuelTaken += engine.takeBurnedFuel(correction: fuelCorrection)
@@ -128,5 +141,66 @@ struct TripSimulator {
                 savedDraft = nil
             }
         }
+    }
+}
+
+extension TripSimulator {
+    /// Готовые сценарии для экрана разработчика Lab и тестов.
+    enum Scenario: String, CaseIterable, Identifiable {
+        case city
+        case adapterDropout
+        case appRelaunch
+        case manualGPS
+        case walkAway
+
+        var id: String { rawValue }
+
+        var title: String {
+            switch self {
+            case .city: return "Город: 20 минут со светофорами"
+            case .adapterDropout: return "Адаптер пропал на 10 минут (B4)"
+            case .appRelaunch: return "Приложение выгружено в дороге (B4, B5)"
+            case .manualGPS: return "Ручная запись по GPS"
+            case .walkAway: return "Заглушил и ушёл пешком"
+            }
+        }
+
+        /// Что должно получиться.
+        var expectation: String {
+            switch self {
+            case .city: return "1 поездка ≈ 15 км, двигатель заглушён"
+            case .adapterDropout: return "1 поездка ≈ 20 км, из них 10 км по GPS"
+            case .appRelaunch: return "1 поездка ≈ 10 км, топливо списано один раз"
+            case .manualGPS: return "1 поездка ≈ 6 км, закончена кнопкой"
+            case .walkAway: return "1 поездка ≈ 5 км, прогулка не засчитана"
+            }
+        }
+
+        var steps: [Step] {
+            switch self {
+            case .city:
+                return [.drive(seconds: 600, kmh: 40), .park(seconds: 60, adapter: .engineRunning),
+                        .drive(seconds: 600, kmh: 50), .park(seconds: 240)]
+            case .adapterDropout:
+                return [.drive(seconds: 300, kmh: 60), .drive(seconds: 600, kmh: 60, adapter: .disconnected),
+                        .drive(seconds: 300, kmh: 60), .park(seconds: 240)]
+            case .appRelaunch:
+                return [.drive(seconds: 300, kmh: 60), .appKilled(seconds: 60, kmh: 60),
+                        .drive(seconds: 240, kmh: 60), .park(seconds: 240)]
+            case .manualGPS:
+                return [.startManual, .drive(seconds: 600, kmh: 36, adapter: .disconnected),
+                        .park(seconds: 60, adapter: .disconnected), .stop]
+            case .walkAway:
+                return [.drive(seconds: 300, kmh: 60), .park(seconds: 10),
+                        .drive(seconds: 400, kmh: 5, adapter: .disconnected)]
+            }
+        }
+    }
+
+    /// Прогнать сценарий целиком.
+    static func run(_ scenario: Scenario, config: TripEngine.Config = TripEngine.Config(stopTimeout: 180)) -> TripSimulator {
+        var sim = TripSimulator(config: config)
+        sim.run(scenario.steps)
+        return sim
     }
 }
