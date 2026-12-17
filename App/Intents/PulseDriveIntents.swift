@@ -90,9 +90,8 @@ struct VoiceCommandIntent: AppIntent {
     }
 }
 
-// В Lab фразы Siri не регистрируются: имя «Pulse Drive Lab» начинается с «Pulse Drive»,
-// и Siri могла бы отправить команду водителя не в то приложение. Команды Lab — кнопкой микрофона.
-#if !LAB
+// Фразы Siri есть и в Lab (решение владельца 20): там они звучат с именем «Pulse Drive Lab»,
+// например «Слушай Pulse Drive Lab». Если на телефоне стоят обе версии, называйте приложение полностью.
 struct PulseDriveShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
         AppShortcut(
@@ -122,4 +121,3 @@ struct PulseDriveShortcuts: AppShortcutsProvider {
             systemImageName: "parkingsign.circle")
     }
 }
-#endif

@@ -11,21 +11,24 @@ enum AppVariant {
     static let isLab = false
     #endif
 
-    /// Режим Lab: «Демо» (без адаптера, фонового GPS, уведомлений и платных запросов) или «Машина».
+    /// Режим Lab: «Машина» — полное приложение, как рабочая Pulse Drive, плюс новые функции;
+    /// «Демо» — для проверки без машины (без адаптера, фонового GPS, уведомлений и маршрутов Google).
     enum LabMode: String, CaseIterable, Identifiable {
-        case demo
         case car
+        case demo
 
         var id: String { rawValue }
-        var title: String { self == .demo ? "Демо" : "Машина" }
+        var title: String { self == .demo ? "Демо (без машины)" : "Машина (полная версия)" }
     }
 
-    private static let modeKey = "lab.mode"
+    /// С Lab 0.2.1 ключ новый: Lab — полноценное приложение, и после обновления все запускаются в режиме «Машина»,
+    /// даже если раньше был выбран демо-режим (решение владельца 20).
+    private static let modeKey = "lab.mode.v2"
 
     /// Режим, выбранный в настройках разработчика. Вступает в силу при следующем запуске:
     /// от него зависит, какой файл базы открыт.
     static var selectedMode: LabMode {
-        get { LabMode(rawValue: UserDefaults.standard.string(forKey: modeKey) ?? "") ?? .demo }
+        get { LabMode(rawValue: UserDefaults.standard.string(forKey: modeKey) ?? "") ?? .car }
         set { UserDefaults.standard.set(newValue.rawValue, forKey: modeKey) }
     }
 
@@ -56,8 +59,8 @@ enum AppVariant {
         return mode == .demo ? "lab-demo-trip-queue" : "lab-car-trip-queue"
     }
 
-    /// Сколько маршрутов Google можно построить за день.
-    static var dailyRouteLimit: Int { isLab ? 10 : 30 }
+    /// Сколько маршрутов Google можно построить за день (у каждого приложения свой счётчик).
+    static var dailyRouteLimit: Int { 30 }
 
     /// Серверы Overpass для камер. В Lab без maps.mail.ru: туда не должны уходить координаты машины.
     static func overpassServers(_ all: [String]) -> [String] {

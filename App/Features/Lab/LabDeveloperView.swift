@@ -43,7 +43,7 @@ struct LabDeveloperView: View {
             Picker("Режим", selection: $pendingMode) {
                 ForEach(AppVariant.LabMode.allCases) { Text($0.title).tag($0) }
             }
-            .pickerStyle(.segmented)
+            .pickerStyle(.inline)
             .onChange(of: pendingMode) { _, mode in AppVariant.selectedMode = mode }
             row("Работает сейчас", AppVariant.mode.title)
             if pendingMode != AppVariant.mode {
@@ -55,7 +55,7 @@ struct LabDeveloperView: View {
         } header: {
             Text("Режим")
         } footer: {
-            Text("«Демо»: адаптер, фоновый GPS, уведомления и маршруты Google выключены, данные — в отдельной базе. «Машина»: всё как в рабочей версии, но в своей базе Lab. Адаптер одновременно держит только одно приложение: перед тестом в машине выключите «Журнал пробегов» в рабочей Pulse Drive.")
+            Text("«Машина» (по умолчанию): полное приложение — адаптер, журнал пробегов, фоновый GPS, уведомления, навигатор, Siri — плюс новые функции Lab; данные в своей базе Lab, рабочая Pulse Drive их не видит. «Демо»: для проверки без машины — адаптер, фоновый GPS, уведомления и маршруты Google выключены, отдельная демо-база. Адаптер одновременно держит только одно приложение: если ездите с Lab, выключите «Журнал пробегов» в рабочей Pulse Drive.")
         }
     }
 
