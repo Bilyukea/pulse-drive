@@ -11,6 +11,7 @@
 		03101819541F452DEEC0186C /* RawTrip.swift in Sources */ = {isa = PBXBuildFile; fileRef = B8CA6E560738996493A6EEF7 /* RawTrip.swift */; };
 		044B11A4798B2CE7459FB9D0 /* GoogleNavigation in Frameworks */ = {isa = PBXBuildFile; productRef = 77914BB9FFC66828328DF5F4 /* GoogleNavigation */; };
 		05E1210DE70A6B0D6038CB86 /* CarTrip.swift in Sources */ = {isa = PBXBuildFile; fileRef = BEFC8D9F0CE671524DEB8979 /* CarTrip.swift */; };
+		080D0C4CC4C927CC654AB784 /* Dashboard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0090F31FD5C9CE6742F5868F /* Dashboard.swift */; };
 		09B8104403F2E8B0E419D77F /* LabDeveloperView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DCB19A7AB79FCF8C19278BCE /* LabDeveloperView.swift */; };
 		0AD3C5EF02ED881EE4C5A2A9 /* TourGuide.swift in Sources */ = {isa = PBXBuildFile; fileRef = A8D5D350B685326CC182AE98 /* TourGuide.swift */; };
 		0F4727589A0FCFA571C4A41B /* MigrationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2C2ED1084E86D6BD39A185B /* MigrationTests.swift */; };
@@ -89,6 +90,7 @@
 		B3889A6475525B2A78957E17 /* PulseDriveApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 86644497E52B0CFC4924C821 /* PulseDriveApp.swift */; };
 		B39E8D0D72C275A4B3465AB1 /* CarTripService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 602730C954C52CF8AC4B8882 /* CarTripService.swift */; };
 		B66FA22C6C692C29A54C6203 /* AppVariant.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6E2294BF52E2FE87098D498D /* AppVariant.swift */; };
+		B744F238CFDB798072C129E0 /* Dashboard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0090F31FD5C9CE6742F5868F /* Dashboard.swift */; };
 		BA939A4496ACD5CB47D16A0E /* CarSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1C032D8BCA0534F6D532CF5A /* CarSettingsView.swift */; };
 		BADB4EAE0B45947F787B03BF /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 973C228F6E40217E039D603C /* Assets.xcassets */; };
 		C348A57A798AB84A2631A93A /* LabAssets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 5F8E806DEE71A80A45F5C07B /* LabAssets.xcassets */; };
@@ -98,6 +100,7 @@
 		CE7665B7229762B41EC33497 /* VoiceStatusBanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9E1B99A6DB4ADD1F334E6664 /* VoiceStatusBanner.swift */; };
 		CF9AF3E7F8A710229F3EE4F3 /* CarPlaces.swift in Sources */ = {isa = PBXBuildFile; fileRef = 029FF36EE5277A0A917820BA /* CarPlaces.swift */; };
 		D0FFBB5700CBE64BBE868A15 /* TripSegment.swift in Sources */ = {isa = PBXBuildFile; fileRef = 83AC9C921359855B62E57997 /* TripSegment.swift */; };
+		D1297DB5439C923B0B74DDBD /* Dashboard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0090F31FD5C9CE6742F5868F /* Dashboard.swift */; };
 		D20254E9F725D34D6323898B /* PulseDriveIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4A22D3C085AD50BDFEA92093 /* PulseDriveIntents.swift */; };
 		D23F20D3AD28DBBA9235C2CD /* TourGuide.swift in Sources */ = {isa = PBXBuildFile; fileRef = A8D5D350B685326CC182AE98 /* TourGuide.swift */; };
 		D2A28E0FE9CD3248AA1C7526 /* Formatting.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5573039EC118847CD68C80D3 /* Formatting.swift */; };
@@ -118,6 +121,7 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		0090F31FD5C9CE6742F5868F /* Dashboard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Dashboard.swift; sourceTree = "<group>"; };
 		01DF5D8FF83FE8CF52727737 /* Store.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Store.swift; sourceTree = "<group>"; };
 		029FF36EE5277A0A917820BA /* CarPlaces.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CarPlaces.swift; sourceTree = "<group>"; };
 		0652BBC3C5EDA675D93E37E7 /* PlaceSearch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaceSearch.swift; sourceTree = "<group>"; };
@@ -273,6 +277,7 @@
 		A1CDBD8C1A61A74D467DE64F /* Core */ = {
 			isa = PBXGroup;
 			children = (
+				0090F31FD5C9CE6742F5868F /* Dashboard.swift */,
 				98BDD13C8F4B22D5DD762381 /* OBDMath.swift */,
 				B8CA6E560738996493A6EEF7 /* RawTrip.swift */,
 				B050CF2189197102BC77F309 /* Series.swift */,
@@ -483,6 +488,7 @@
 				53BC405C358EAEF24F3325A6 /* CarTripDetailView.swift in Sources */,
 				DA8A5EC90A35966710A5D402 /* CarTripMap.swift in Sources */,
 				B39E8D0D72C275A4B3465AB1 /* CarTripService.swift in Sources */,
+				B744F238CFDB798072C129E0 /* Dashboard.swift in Sources */,
 				C61BF64697DF6B57FE92F133 /* Formatting.swift in Sources */,
 				9676C3EED7B14796662EB57F /* GaugeOverlay.swift in Sources */,
 				260D9AC60C9F683C33C294A6 /* KeyboardDismiss.swift in Sources */,
@@ -524,6 +530,7 @@
 				B66FA22C6C692C29A54C6203 /* AppVariant.swift in Sources */,
 				64E2E0CC4A7C971F2B7A4D5B /* CarPlaces.swift in Sources */,
 				05E1210DE70A6B0D6038CB86 /* CarTrip.swift in Sources */,
+				D1297DB5439C923B0B74DDBD /* Dashboard.swift in Sources */,
 				D2A28E0FE9CD3248AA1C7526 /* Formatting.swift in Sources */,
 				0F4727589A0FCFA571C4A41B /* MigrationTests.swift in Sources */,
 				A8290B219148CDF97A215559 /* OBDMath.swift in Sources */,
@@ -558,6 +565,7 @@
 				8ABF73579FC5B181B15ECAEF /* CarTripDetailView.swift in Sources */,
 				370429962F8FFA3B1B9485EC /* CarTripMap.swift in Sources */,
 				C51E0DC72763D13FFC7CE43E /* CarTripService.swift in Sources */,
+				080D0C4CC4C927CC654AB784 /* Dashboard.swift in Sources */,
 				8B8B4C9B36F113CC6A875B6E /* Formatting.swift in Sources */,
 				7735853D3334ACD9AEEDDA0E /* GaugeOverlay.swift in Sources */,
 				C7155F0C2EDE1F40524F4718 /* KeyboardDismiss.swift in Sources */,
