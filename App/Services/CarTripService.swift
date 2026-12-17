@@ -257,6 +257,7 @@ final class CarTripService: NSObject, ObservableObject, CLLocationManagerDelegat
         liveSpeed = nil
         liveRPM = nil
         syncEngineConfig()
+        raw { .linkLost(t: $0) }
         apply(engine.linkLost(at: Date()))
         if draft != nil {
             status = "Связь с адаптером пропала — жду"
@@ -394,6 +395,7 @@ final class CarTripService: NSObject, ObservableObject, CLLocationManagerDelegat
 
         let obd = OBDReading(rpm: reading.rpm, speed: reading.speed, maf: reading.maf,
                              coolant: reading.coolant, fuelLevel: reading.fuelLevel)
+        raw { .obd(t: $0, rpm: obd.rpm, speed: obd.speed, maf: obd.maf, coolant: obd.coolant, fuelLevel: obd.fuelLevel) }
         syncEngineConfig()
         let effects = engine.obd(obd, at: now)
         guard draft != nil || !effects.isEmpty else {
@@ -544,12 +546,14 @@ final class CarTripService: NSObject, ObservableObject, CLLocationManagerDelegat
             status = "Демо-режим: запись поездок выключена"
             return
         }
+        raw { .startManual(t: $0) }
         apply(engine.startManual(at: Date()))
         status = "Запись по GPS"
     }
 
     /// Закончить текущую запись (ручную или автоматическую) прямо сейчас.
     func stopTrip() {
+        if draft != nil { raw { .stop(t: $0) } }
         apply(engine.stop(at: Date()))
     }
 
@@ -578,6 +582,45 @@ final class CarTripService: NSObject, ObservableObject, CLLocationManagerDelegat
             self.finishIfStale()
             if self.draft != nil, !self.link.isReady { self.scheduleStaleCheck() }
         }
+    }
+
+    // MARK: - Lab: сырые данные и симулятор
+
+    /// Запись сырых данных поездки — только в Lab, по кнопке на экране разработчика. Файл остаётся на телефоне.
+    private(set) lazy var rawRecorder: RawTripRecorder? = {
+        guard AppVariant.isLab,
+              let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return nil }
+        let name = AppVariant.isDemo ? "lab-demo-raw-trip.jsonl" : "lab-car-raw-trip.jsonl"
+        return RawTripRecorder(url: support.appendingPathComponent(name))
+    }()
+
+    private func raw(_ make: (Double) -> RawEvent) {
+        guard let rawRecorder, rawRecorder.isRecording else { return }
+        rawRecorder.append(make(rawRecorder.t(Date())))
+    }
+
+    /// Включить или выключить запись сырых данных (экран Lab).
+    func setRawRecording(_ on: Bool) {
+        guard let rawRecorder else { return }
+        if on {
+            do {
+                try rawRecorder.start(at: Date(), app: AppVariant.version + " " + AppVariant.gitCommit)
+            } catch {
+                saveProblem = "Запись сырых данных не началась: \(error.localizedDescription)"
+            }
+        } else {
+            rawRecorder.stop()
+        }
+        objectWillChange.send()
+    }
+
+    /// Демо-режим Lab: положить поездки симулятора в очередь и записать в демо-журнал обычным путём (B1).
+    func storeSimulatedTrips(_ finished: [TripSimulator.Finished]) {
+        guard AppVariant.isDemo else { return }
+        for trip in finished {
+            enqueue(PendingTrip(draft: trip.draft, reason: trip.reason, finishedAt: Date(), needsOdometer: false))
+        }
+        flushQueue()
     }
 
     // MARK: - Очередь записи (B1, B2)
@@ -1044,6 +1087,14 @@ final class CarTripService: NSObject, ObservableObject, CLLocationManagerDelegat
             if latest.horizontalAccuracy >= 0, latest.horizontalAccuracy <= 65 { liveCoordinate = latest.coordinate }
         }
         if let latest = locations.last { checkDrivingWithoutAdapter(latest) }
+        if rawRecorder?.isRecording == true {
+            for location in locations {
+                let t = rawRecorder?.t(location.timestamp) ?? 0
+                raw { _ in .gps(t: t, lat: location.coordinate.latitude, lon: location.coordinate.longitude,
+                                accuracy: location.horizontalAccuracy, speed: location.speed,
+                                altitude: location.verticalAccuracy >= 0 ? location.altitude : nil) }
+            }
+        }
         guard draft != nil else { return }
         syncEngineConfig()
         for location in locations {

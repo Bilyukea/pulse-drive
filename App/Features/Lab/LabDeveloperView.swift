@@ -20,10 +20,7 @@ struct LabDeveloperView: View {
                 modeSection
                 sourcesSection
                 storageSection
-                Section("Симулятор поездок") {
-                    Label("Появится в Lab 0.2: воспроизведение записанных и синтетических поездок", systemImage: "play.circle")
-                        .foregroundStyle(.secondary)
-                }
+                LabSimulatorSection()
                 reportSection
             }
         }

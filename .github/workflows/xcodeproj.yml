@@ -3,11 +3,11 @@
 name: Xcode project
 # Ветка Lab тоже получает свежий проект, но бот коммитит только в ту ветку, из которой запущен
 # (никогда не в main, если запуск был из Lab). Новые файлы в App/, Shared/, LabResources/
-# меняют список файлов проекта, поэтому тоже запускают генерацию.
+# и LabTests/ меняют список файлов проекта, поэтому тоже запускают генерацию.
 on:
   push:
     branches: [main, feature/pulse-drive-lab]
-    paths: [project.yml, .github/workflows/xcodeproj.yml, 'App/**', 'Shared/**', 'LabResources/**']
+    paths: [project.yml, .github/workflows/xcodeproj.yml, 'App/**', 'Shared/**', 'LabResources/**', 'LabTests/**']
   workflow_dispatch:
 permissions:
   contents: write
