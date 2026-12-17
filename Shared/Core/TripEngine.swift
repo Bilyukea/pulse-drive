@@ -77,6 +77,13 @@ struct TripEngine {
     /// По последнему ответу адаптера двигатель работает.
     private(set) var engineAlive = false
     private var lastSave = Date.distantPast
+    /// Связь с адаптером есть (по последнему событию).
+    private var linkUp = false
+    /// Когда адаптер последний раз ответил (любым ответом, в том числе «зажигание выключено»).
+    private var lastReadingAt: Date?
+
+    /// Адаптер не отвечает дольше этого (с) — считаем, что он молчит, и судим о движении по GPS.
+    static let silenceAfter: TimeInterval = 10
     /// Сколько литров этой поездки уже вычтено из расчётного остатка в баке.
     private var fuelSeen = 0.0
 
@@ -94,6 +101,9 @@ struct TripEngine {
         var effects: [Effect] = []
         let alive = reading.isAlive
         engineAlive = alive
+        linkUp = true
+        lastReadingAt = now
+        if !alive { draft?.noteEngineOff(at: now) }
         if alive {
             if draft == nil { effects += begin(at: now, manual: false) }
             draft?.lastAlive = now
@@ -117,6 +127,7 @@ struct TripEngine {
     /// Связь с адаптером пропала.
     mutating func linkLost(at now: Date) -> [Effect] {
         engineAlive = false
+        linkUp = false
         guard draft != nil else { return [] }
         lastSave = now
         return [.saveDraft]
@@ -129,14 +140,19 @@ struct TripEngine {
                                         altitude: fix.altitude, at: fix.at) ?? false
         // Ручная запись «жива», пока машина движется.
         if moving, draft?.manual == true { draft?.lastAlive = fix.at }
+        // Автоматическая: адаптер молчит, а GPS видит езду — поездка продолжается (B4).
+        if draft?.manual == false, adapterSilent(at: fix.at), fix.speed * 3.6 >= TripDraft.gpsDrivingKmh {
+            draft?.lastAlive = fix.at
+        }
         return draft?.manual == true ? saveIfDue(at: fix.at) : []
     }
 
     /// Проверка по времени: не пора ли закрыть поездку, которую никто не продолжает.
     mutating func tick(at now: Date) -> [Effect] {
-        guard draft?.manual != true, let last = draft?.lastAlive, !engineAlive,
+        let silent = adapterSilent(at: now)
+        guard draft?.manual != true, let last = draft?.lastAlive, !engineAlive || silent,
               now.timeIntervalSince(last) > config.stopTimeout else { return [] }
-        return finish(.adapterSilent)
+        return finish(silent ? .adapterSilent : .engineOff)
     }
 
     /// «Начать поездку» вручную — по GPS, без адаптера.
@@ -157,9 +173,13 @@ struct TripEngine {
         guard draft == nil else { return [] }
         let limit = saved.manual ? config.manualResumeLimit : config.stopTimeout
         if now.timeIntervalSince(saved.lastAlive) > limit {
-            return [.finished(saved, .recovered)]
+            var closed = saved
+        closed.upgradeLegacy()
+        closed.close()
+        return [.finished(closed, .recovered)]
         }
         var resumed = saved
+        resumed.upgradeLegacy()
         // Пока приложение не работало, скорость не писалась — пробел закроет GPS.
         resumed.lastSampleAt = nil
         resumed.lastSpeed = nil
@@ -203,8 +223,15 @@ struct TripEngine {
         return [.saveDraft]
     }
 
+    /// Адаптер молчит: связи нет или ответов не было дольше `silenceAfter`.
+    func adapterSilent(at now: Date) -> Bool {
+        guard linkUp, let lastReadingAt else { return true }
+        return now.timeIntervalSince(lastReadingAt) > Self.silenceAfter
+    }
+
     private mutating func finish(_ reason: TripEndReason) -> [Effect] {
-        guard let finished = draft else { return [] }
+        guard var finished = draft else { return [] }
+        finished.close()
         draft = nil
         engineAlive = false
         return [.finished(finished, reason)]

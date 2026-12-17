@@ -181,6 +181,7 @@ final class CarTripService: NSObject, ObservableObject, CLLocationManagerDelegat
     /// Открыт экран приборов — GPS работает и без записи поездки.
     private var monitorCount = 0
     private var lastTrackPublish = Date.distantPast
+    private var staleCheckToken = 0
     /// Для экрана разработчика Lab: циклы опроса адаптера (не @Published — экран обновляет их сам по таймеру).
     private(set) var pollCycles = 0
     private(set) var lastPollDuration: TimeInterval?
@@ -549,9 +550,17 @@ final class CarTripService: NSObject, ObservableObject, CLLocationManagerDelegat
         if monitorCount == 0, draft == nil { stopLocation() }
     }
 
+    /// Проверка «не пора ли закрыть поездку», пока адаптер молчит. Повторяется, пока поездка идёт без адаптера:
+    /// GPS может продлевать поездку (B4), и одной проверки уже мало.
     private func scheduleStaleCheck() {
+        staleCheckToken += 1
+        let token = staleCheckToken
         let delay = CarPrefs.stopTimeoutSeconds + 2
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in self?.finishIfStale() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self, token == self.staleCheckToken else { return }
+            self.finishIfStale()
+            if self.draft != nil, !self.link.isReady { self.scheduleStaleCheck() }
+        }
     }
 
     private func store(_ finished: TripDraft, odoEnd: Double?) {
@@ -955,6 +964,9 @@ final class CarTripService: NSObject, ObservableObject, CLLocationManagerDelegat
                              altitude: location.verticalAccuracy >= 0 ? location.altitude : nil, at: location.timestamp)
             apply(engine.gps(fix))
         }
+        // Адаптер молчит, машина стоит: поездку закрывает время (движок решает сам, когда пора).
+        apply(engine.tick(at: Date()))
+        guard draft != nil else { return }
         // Адаптер молчит, а машина едет — пробег на экране идёт по GPS.
         if !engineAlive { publishDraft() }
         restartPollingIfStalled()

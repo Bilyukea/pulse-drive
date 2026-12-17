@@ -49,7 +49,8 @@ struct TripRecord: Equatable {
         self.uid = uid
         start = draft.start
         end = draft.lastAlive
-        distanceObdKm = draft.hasObdSpeed ? draft.distanceObd : 0
+        // Пробег «по адаптеру» — с участками GPS там, где адаптер молчал (как в версии 1.7).
+        distanceObdKm = draft.hasObdSpeed ? draft.distanceKm : 0
         distanceGpsKm = draft.distanceGps
         fuelLiters = draft.hasFuel ? draft.fuelLiters : nil
         maxSpeed = draft.maxSpeed
