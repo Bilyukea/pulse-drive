@@ -28,7 +28,8 @@ struct CarJournalView: View {
     @AppStorage(CarPrefs.enabled) private var enabled = false
     @AppStorage(CarPrefs.fuelFactor) private var fuelFactor = 1.0
     @State private var period = Period.week
-    @State private var exportURL: URL?
+    /// Свежая выгрузка CSV для «Поделиться»; собирается при каждом нажатии (B6).
+    @State private var exportFile: ExportFile?
 
     enum Period: String, CaseIterable, Identifiable {
         case week = "Неделя"
@@ -103,19 +104,18 @@ struct CarJournalView: View {
                 }
             }
             ToolbarItem(placement: .topBarTrailing) {
-                if let exportURL {
-                    ShareLink(item: exportURL) { Image(systemName: "square.and.arrow.up") }
-                } else {
-                    Button {
-                        exportURL = CarExport.makeCSV(periodTrips, correction: correction)
-                    } label: {
-                        Image(systemName: "tablecells")
-                    }
-                    .disabled(periodTrips.isEmpty)
+                Button {
+                    exportFile = CarExport.makeCSV(periodTrips, correction: correction).map(ExportFile.init)
+                } label: {
+                    Image(systemName: "square.and.arrow.up")
                 }
+                .accessibilityLabel("Выгрузить в CSV")
+                .disabled(periodTrips.isEmpty)
             }
         }
-        .onChange(of: period) { _, _ in exportURL = nil }
+        .sheet(item: $exportFile) { file in
+            ShareSheet(items: [file.url])
+        }
         .onAppear { service.wake() }
     }
 
@@ -267,28 +267,38 @@ struct CarTripRow: View {
     }
 }
 
-/// Выгрузка журнала пробегов в CSV.
+/// Выгрузка журнала пробегов в CSV (содержимое и имя файла — PulseCore, `TripCSV`).
 enum CarExport {
-    static func makeCSV(_ trips: [CarTrip], correction: Double) -> URL? {
-        let iso = ISO8601DateFormatter()
-        iso.timeZone = .current
-        func field(_ text: String) -> String { "\"" + text.replacingOccurrences(of: "\"", with: "\"\"") + "\"" }
-        func number(_ value: Double?, _ digits: Int = 2) -> String {
-            guard let value else { return "" }
-            return String(format: "%.\(digits)f", value)
-        }
-        let header = "start,end,from,to,km,km_obd,km_gps,duration_min,avg_kmh,max_kmh,fuel_l,l_per_100km,odo_start_km,odo_end_km,note"
-        let rows = trips.sorted { $0.start < $1.start }.map { trip in
-            [iso.string(from: trip.start), iso.string(from: trip.end), field(trip.startPlace), field(trip.endPlace),
-             number(trip.distanceKm), number(trip.distanceObdKm), number(trip.distanceGpsKm),
-             number(trip.duration / 60, 0), number(trip.avgSpeed, 1), number(trip.maxSpeed, 0),
-             number(trip.fuel(factor: correction)), number(trip.fuelPer100(factor: correction), 1),
-             number(trip.odoStartKm, 0), number(trip.odoEndKm, 0), field(trip.note)].joined(separator: ",")
+    static func makeCSV(_ trips: [CarTrip], correction: Double, now: Date = Date()) -> URL? {
+        let rows = trips.map { trip in
+            TripCSV.Row(start: trip.start, end: trip.end, from: trip.startPlace, to: trip.endPlace,
+                        km: trip.distanceKm, kmObd: trip.distanceObdKm, kmGps: trip.distanceGpsKm,
+                        durationMinutes: trip.duration / 60, avgKmh: trip.avgSpeed, maxKmh: trip.maxSpeed,
+                        fuelLiters: trip.fuel(factor: correction), litersPer100: trip.fuelPer100(factor: correction),
+                        odoStartKm: trip.odoStartKm, odoEndKm: trip.odoEndKm, note: trip.note)
         }
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("PulseDrive", isDirectory: true)
+        // Прошлые выгрузки больше не нужны: в «Поделиться» уходит только свежая.
+        try? FileManager.default.removeItem(at: folder)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let url = folder.appendingPathComponent("trips.csv")
-        let text = ([header] + rows).joined(separator: "\n")
-        return (try? text.write(to: url, atomically: true, encoding: .utf8)) != nil ? url : nil
+        let url = folder.appendingPathComponent(TripCSV.fileName(at: now))
+        return (try? TripCSV.data(rows).write(to: url, options: .atomic)) != nil ? url : nil
     }
+}
+
+/// Файл для «Поделиться».
+struct ExportFile: Identifiable {
+    let url: URL
+    var id: URL { url }
+}
+
+/// Системное окно «Поделиться» для файла, собранного прямо перед показом.
+struct ShareSheet: UIViewControllerRepresentable {
+    let items: [Any]
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: items, applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }
