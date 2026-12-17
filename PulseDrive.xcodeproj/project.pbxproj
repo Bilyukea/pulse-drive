@@ -36,6 +36,7 @@
 		4FC9FA17FABC0C4F09075958 /* CarNavigationView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2D9D0EA00EF210DC077FB24F /* CarNavigationView.swift */; };
 		53BC405C358EAEF24F3325A6 /* CarTripDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0D9D82E3B2FCED6A0A42886 /* CarTripDetailView.swift */; };
 		59AD0755C236547D73ADA9F7 /* RouteSearchSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = DAA9B35483A1BE606E2E3605 /* RouteSearchSheet.swift */; };
+		59BA23F84DD11124ED5A56E4 /* RawTrip.swift in Sources */ = {isa = PBXBuildFile; fileRef = B8CA6E560738996493A6EEF7 /* RawTrip.swift */; };
 		5DF637DDDEC93FD78CA1F59C /* RouteSearchSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = DAA9B35483A1BE606E2E3605 /* RouteSearchSheet.swift */; };
 		5FA7F093F559726A6CC56F70 /* Speaker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 57AAE0258419C9A089CE1326 /* Speaker.swift */; };
 		60CC588C3BBDA79EC656E675 /* CarPlaces.swift in Sources */ = {isa = PBXBuildFile; fileRef = 029FF36EE5277A0A917820BA /* CarPlaces.swift */; };
@@ -51,6 +52,7 @@
 		799B844903A91FA8F19DB41E /* CarJournalView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBAEA663663AD44C1C51AB97 /* CarJournalView.swift */; };
 		7DA8F06E21F445A424C2BB21 /* Store.swift in Sources */ = {isa = PBXBuildFile; fileRef = 01DF5D8FF83FE8CF52727737 /* Store.swift */; };
 		80834C07D12BB7A09B0660DA /* TripRecord.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5D6E44A576B11F5E330F0DD8 /* TripRecord.swift */; };
+		84CD42631250D01C7876E97F /* RawTrip.swift in Sources */ = {isa = PBXBuildFile; fileRef = B8CA6E560738996493A6EEF7 /* RawTrip.swift */; };
 		8944A80CADB1A58F6A32B207 /* TripSegment.swift in Sources */ = {isa = PBXBuildFile; fileRef = 83AC9C921359855B62E57997 /* TripSegment.swift */; };
 		8ABF73579FC5B181B15ECAEF /* CarTripDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0D9D82E3B2FCED6A0A42886 /* CarTripDetailView.swift */; };
 		8B8B4C9B36F113CC6A875B6E /* Formatting.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5573039EC118847CD68C80D3 /* Formatting.swift */; };
@@ -132,6 +134,7 @@
 		AB45951A37216F81BDA41DB1 /* TripCSV.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TripCSV.swift; sourceTree = "<group>"; };
 		B050CF2189197102BC77F309 /* Series.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Series.swift; sourceTree = "<group>"; };
 		B0D9D82E3B2FCED6A0A42886 /* CarTripDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CarTripDetailView.swift; sourceTree = "<group>"; };
+		B8CA6E560738996493A6EEF7 /* RawTrip.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RawTrip.swift; sourceTree = "<group>"; };
 		BBAEA663663AD44C1C51AB97 /* CarJournalView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CarJournalView.swift; sourceTree = "<group>"; };
 		BEFC8D9F0CE671524DEB8979 /* CarTrip.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CarTrip.swift; sourceTree = "<group>"; };
 		CA17E08132503A4D0FF042E1 /* VoiceSearch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceSearch.swift; sourceTree = "<group>"; };
@@ -246,6 +249,7 @@
 			isa = PBXGroup;
 			children = (
 				98BDD13C8F4B22D5DD762381 /* OBDMath.swift */,
+				B8CA6E560738996493A6EEF7 /* RawTrip.swift */,
 				B050CF2189197102BC77F309 /* Series.swift */,
 				65A1A7DF99322D53AA51A965 /* TrackCleaner.swift */,
 				AB45951A37216F81BDA41DB1 /* TripCSV.swift */,
@@ -431,6 +435,7 @@
 				B3889A6475525B2A78957E17 /* PulseDriveApp.swift in Sources */,
 				D20254E9F725D34D6323898B /* PulseDriveIntents.swift in Sources */,
 				121B42ABCBD82D7FD108A136 /* RadarWatch.swift in Sources */,
+				84CD42631250D01C7876E97F /* RawTrip.swift in Sources */,
 				71AEC04AC1C0ACE37A63CED4 /* RouteElevation.swift in Sources */,
 				59AD0755C236547D73ADA9F7 /* RouteSearchSheet.swift in Sources */,
 				26CB87DCDD0C9DDF9DCCC323 /* Series.swift in Sources */,
@@ -478,6 +483,7 @@
 				3C30D983A992AB3E2D3E00FD /* PulseDriveApp.swift in Sources */,
 				1340BE3522BCC60E980B11EC /* PulseDriveIntents.swift in Sources */,
 				99FD8244D5FD4EF9FB01E182 /* RadarWatch.swift in Sources */,
+				59BA23F84DD11124ED5A56E4 /* RawTrip.swift in Sources */,
 				6A9B6F7BEBA0267235D9C27E /* RouteElevation.swift in Sources */,
 				5DF637DDDEC93FD78CA1F59C /* RouteSearchSheet.swift in Sources */,
 				13AD59FDDB27F4E2DC4D8F40 /* Series.swift in Sources */,
