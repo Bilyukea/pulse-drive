@@ -59,6 +59,10 @@ enum AppVariant {
         return mode == .demo ? "lab-demo-trip-queue" : "lab-car-trip-queue"
     }
 
+    /// Новый интерфейс (этапы C и D ТЗ): вкладки «Поездка / История / Карта / Авто», компактные приборы,
+    /// сворачивание у манёвра. Пока только в Lab; рабочая сборка — прежний интерфейс.
+    static var newInterface: Bool { isLab }
+
     /// Сколько маршрутов Google можно построить за день (у каждого приложения свой счётчик).
     static var dailyRouteLimit: Int { 30 }
 

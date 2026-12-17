@@ -47,7 +47,60 @@ struct RootView: View {
         .onAppear { DispatchQueue.main.async { KeyboardDismiss.install() } }
     }
 
+    @ViewBuilder
     private var tabs: some View {
+        if AppVariant.newInterface {
+            labTabs
+        } else {
+            classicTabs
+        }
+    }
+
+    /// Новый интерфейс Lab: «Поездка», «История», «Карта», «Авто» (этапы C, D).
+    private var labTabs: some View {
+        TabView(selection: $router.selectedTab) {
+            NavigationStack { TripHomeView() }
+                .tabItem { Label("Поездка", systemImage: "car.side") }
+                .tag(MainTab.trip)
+            NavigationStack { CarJournalView() }
+                .tabItem { Label("История", systemImage: "clock.arrow.circlepath") }
+                .tag(MainTab.history)
+            NavigationStack { CarPlacesView() }
+                .tabItem { Label("Карта", systemImage: "map") }
+                .tag(MainTab.map)
+            NavigationStack { CarSettingsView() }
+                .tabItem { Label("Авто", systemImage: "car") }
+                .tag(MainTab.auto)
+            #if LAB
+            NavigationStack { LabDeveloperView() }
+                .tabItem { Label("Lab", systemImage: "flask") }
+                .tag(MainTab.lab)
+            #endif
+        }
+        .tint(PulseStyle.coral)
+        .scrollDismissesKeyboard(.interactively)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if router.navTarget != nil, router.navMinimized { NavMiniBar() }
+        }
+        .overlay(alignment: .top) {
+            VoiceStatusBanner()
+                .padding(.horizontal, 12)
+                .padding(.top, 4)
+        }
+        #if LAB
+        .overlay(alignment: .topTrailing) {
+            LabBadge()
+                .padding(.trailing, 12)
+                .allowsHitTesting(false)
+        }
+        #endif
+        .onChange(of: scenePhase, initial: true) { _, phase in
+            if phase == .active { CarTripService.shared.wake() }
+        }
+    }
+
+    /// Прежний интерфейс (рабочая Pulse Drive).
+    private var classicTabs: some View {
         TabView {
             NavigationStack { CarMonitorView() }
                 .tabItem { Label("Приборы", systemImage: "gauge.with.dots.needle.67percent") }

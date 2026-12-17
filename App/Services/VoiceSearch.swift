@@ -7,6 +7,8 @@ import SwiftData
 /// Общий маршрутизатор приложения: навигатор открывается поверх любого экрана — из «Мест» и из Siri.
 final class AppRouter: ObservableObject {
     static let shared = AppRouter()
+    /// Выбранная вкладка нового интерфейса Lab («Поездка», «История», «Карта», «Авто»).
+    @Published var selectedTab: MainTab = .trip
     @Published var navTarget: NavTarget?
     /// Новая цель, пока навигатор уже открыт: он перестраивает маршрут, не закрываясь.
     @Published var rerouteTarget: NavTarget?
@@ -34,6 +36,11 @@ final class AppRouter: ObservableObject {
             RouteLauncher.open(lat: lat, lon: lon, name: name)
         }
     }
+}
+
+/// Вкладки нового интерфейса Lab (этапы C, D).
+enum MainTab: Hashable {
+    case trip, history, map, auto, lab
 }
 
 /// Распознавание голоса: одна фраза — пункт назначения.

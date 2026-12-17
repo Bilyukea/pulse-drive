@@ -42,7 +42,10 @@ final class TourGuide: ObservableObject {
     func stop() {
         let speaking = phase == .speaking
         phase = .idle
-        if speaking { Speaker.shared.stop() }
+        if speaking {
+            Speaker.shared.stop()
+            AudioCoordinator.shared.stopped(.guide)
+        }
         show(nil)
     }
 
@@ -282,8 +285,12 @@ final class TourGuide: ObservableObject {
     // MARK: Речь
 
     private func speak(_ story: String, titles: [String]) {
-        // Ролик не должен говорить одновременно с гидом.
-        YouTubeBrowser.shared.pause()
+        // Ролик не должен говорить одновременно с гидом. В Lab он продолжится после рассказа.
+        if AudioCoordinator.shared.isActive {
+            AudioCoordinator.shared.began(.guide)
+        } else {
+            YouTubeBrowser.shared.pause()
+        }
         phase = .speaking
         show(titles.isEmpty ? "Рассказываю…" : "Рассказываю: " + titles.joined(separator: ", "), keep: true)
         Speaker.shared.say(story) { [weak self] in
@@ -291,6 +298,7 @@ final class TourGuide: ObservableObject {
                 guard let self, self.phase == .speaking else { return }
                 self.phase = .idle
                 self.show(nil)
+                AudioCoordinator.shared.ended(.guide)
             }
         }
     }

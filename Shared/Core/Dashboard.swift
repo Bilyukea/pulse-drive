@@ -290,6 +290,13 @@ struct AudioArbiter {
         return resumeIfQuiet()
     }
 
+    /// Источник закрыт совсем (окно видео закрыто, рассказ прерван): его не возобновлять.
+    mutating func stopped(_ source: AudioSource) -> [Action] {
+        suspended.remove(source)
+        manuallyPaused.remove(source)
+        return ended(source)
+    }
+
     /// Владелец нажал паузу.
     mutating func pausedByOwner(_ source: AudioSource) {
         playing.remove(source)

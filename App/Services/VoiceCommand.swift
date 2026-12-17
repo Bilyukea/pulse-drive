@@ -302,7 +302,12 @@ final class VoiceCommander: ObservableObject {
         case thinking(String)
     }
 
-    @Published private(set) var phase: Phase = .idle
+    @Published private(set) var phase: Phase = .idle {
+        didSet {
+            // Lab: команда договорена и выполнена — возвращаем то, что звучало до неё (гид, видео).
+            if phase == .idle, oldValue != .idle { AudioCoordinator.shared.ended(.voice) }
+        }
+    }
     @Published private(set) var message: String?
     @Published private(set) var isError = false
 
@@ -326,9 +331,14 @@ final class VoiceCommander: ObservableObject {
     /// Начать слушать; `delay` — дать приложению открыться, если запуск из Siri или кнопки действия.
     func listen(after delay: TimeInterval = 0) {
         guard !voice.isListening else { return }
-        // Микрофон важнее: прерываем ответ или рассказ.
-        Speaker.shared.stop()
-        TourGuide.shared.stop()
+        // Микрофон важнее: в Lab рассказ и видео ставятся на паузу и потом продолжаются,
+        // в рабочей версии — прерываются, как раньше.
+        if AudioCoordinator.shared.isActive {
+            AudioCoordinator.shared.began(.voice)
+        } else {
+            Speaker.shared.stop()
+            TourGuide.shared.stop()
+        }
         Task {
             if delay > 0 { try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000)) }
             show(nil)
@@ -355,6 +365,12 @@ final class VoiceCommander: ObservableObject {
     // MARK: Выполнение
 
     private func handle(_ text: String, polish: String) async {
+        // Lab: повседневные команды приборов — сразу на телефоне, без сети и Claude (C2).
+        if AppVariant.newInterface, let intent = DashboardIntent.parse(text) {
+            DashboardControl.apply(intent)
+            phase = .idle
+            return show(intent.reply)
+        }
         phase = .thinking(text)
         let router = AppRouter.shared
         // Разговор старше десяти минут — начинаем заново.

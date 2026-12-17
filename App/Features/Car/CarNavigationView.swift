@@ -586,6 +586,12 @@ final class YouTubeBrowser: NSObject, ObservableObject, WKNavigationDelegate, WK
     func pause() {
         webView.evaluateJavaScript("document.querySelectorAll('video').forEach(function (v) { v.pause(); });")
     }
+
+    /// Продолжить ролик, который приложение само поставило на паузу (после голосовой команды или рассказа гида).
+    func play() {
+        guard watchID != nil else { return }
+        webView.evaluateJavaScript("document.querySelectorAll('video').forEach(function (v) { v.play(); });")
+    }
 }
 
 struct YouTubeWindow: UIViewRepresentable {
@@ -648,6 +654,9 @@ struct CarNavigationView: View {
     @AppStorage("pip.h") private var videoH = 0.0
     @State private var dragStart: CGPoint?
     @State private var sizeStart: CGSize?
+    /// Lab: сворачивание приборов на подходе к манёвру (C2).
+    @State private var collapse = ManeuverCollapse()
+    @State private var gaugesCollapsed = false
 
     private let stripHeight: CGFloat = 40
     private let barHeight: CGFloat = 64
@@ -681,7 +690,11 @@ struct CarNavigationView: View {
                         messages
                         // Параметры слева и кнопки справа делят одну высоту — друг друга не выталкивают.
                         HStack(alignment: .top, spacing: 0) {
-                            if gaugesShown { GaugeOverlay() }
+                            if AppVariant.newInterface {
+                                if gaugesShown { CompactGaugeBar(collapsed: gaugesCollapsed) }
+                            } else if gaugesShown {
+                                GaugeOverlay()
+                            }
                             Spacer(minLength: 0)
                             // Кнопки и панель появляются по касанию карты; микрофон остаётся, пока слушает.
                             if panelShown || voice.isListening || guide.phase != .idle {
@@ -715,6 +728,8 @@ struct CarNavigationView: View {
             revealPanel()
         }
         .onChange(of: model.remainingSeconds) { _, _ in publishStatus() }
+        // Lab: у близкого манёвра вторичные показатели сворачиваются, а гид и видео уступают подсказке.
+        .onChange(of: model.step) { _, step in updateCollapse(step) }
         .onChange(of: model.remainingMeters) { _, _ in publishStatus() }
         .onChange(of: model.mapTaps) { _, _ in
             panelShown ? hidePanel() : revealPanel()
@@ -740,9 +755,14 @@ struct CarNavigationView: View {
                 .presentationBackgroundInteraction(.enabled(upThrough: .medium))
         }
         .sheet(isPresented: $gaugePickerShown) {
-            GaugePicker().presentationDetents([.medium, .large])
+            if AppVariant.newInterface {
+                GaugeProfilePicker().presentationDetents([.medium, .large])
+            } else {
+                GaugePicker().presentationDetents([.medium, .large])
+            }
         }
         .onDisappear {
+            if gaugesCollapsed { AudioCoordinator.shared.ended(.navigation) }
             model.finish()
             voice.stop()
             radar.stop()
@@ -1137,6 +1157,19 @@ struct CarNavigationView: View {
     }
 
     /// Строка для плашки свёрнутого навигатора.
+    private func updateCollapse(_ step: NavStep?) {
+        guard AppVariant.newInterface else { return }
+        let id = step.map { "\($0.icon)|\($0.road)|\($0.instruction)" }
+        let collapsed = collapse.update(stepID: model.phase == .guiding ? id : nil, meters: step?.meters, speedKmh: speed)
+        guard collapsed != gaugesCollapsed else { return }
+        gaugesCollapsed = collapsed
+        if collapsed {
+            AudioCoordinator.shared.began(.navigation)
+        } else {
+            AudioCoordinator.shared.ended(.navigation)
+        }
+    }
+
     private func publishStatus() {
         var parts: [String] = []
         if let seconds = model.remainingSeconds {
@@ -1172,11 +1205,13 @@ struct CarNavigationView: View {
         let searching = !(query ?? "").isEmpty || browser.watchID == nil
         setVideoMode(search: searching)
         showVideo = true
+        AudioCoordinator.shared.began(.media)
     }
 
     private func closeVideo() {
         showVideo = false
         browser.pause()
+        AudioCoordinator.shared.stopped(.media)
     }
 
     /// «Поиск» — страница целиком на весь экран; «просмотр» — в окне только ролик.

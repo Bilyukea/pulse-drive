@@ -31,6 +31,9 @@ enum CarPrefs {
     static let tankLiters = "car.tankLiters"
     /// Предупреждать, если машина едет, а адаптер не на связи (не проснулся).
     static let warnNoAdapter = "car.warnNoAdapter"
+    /// Название машины на вкладке «Поездка».
+    static let carName = "car.name"
+    static let defaultCarName = "Toyota Corolla"
 
     static let defaultStopTimeout = 180
     static let defaultMinTripMeters = 200
@@ -164,6 +167,26 @@ final class CarTripService: NSObject, ObservableObject, CLLocationManagerDelegat
     @Published private(set) var liveAltitude: Double?
     @Published private(set) var liveCourse: Double?
     @Published private(set) var liveCoordinate: CLLocationCoordinate2D?
+    /// Когда пришло каждое показание адаптера и скорость GPS — для свежести на экране (не @Published:
+    /// экраны перечитывают раз в секунду).
+    private(set) var liveStamps: [LiveParam: Date] = [:]
+    private(set) var liveGPSAt: Date?
+    /// Итог последней поездки — для состояния «Завершение» на вкладке «Поездка».
+    @Published private(set) var lastSummary: TripSummary?
+
+    /// Показания с отметками времени для экрана.
+    var snapshot: LiveSnapshot {
+        var values: [LiveParam: Double] = [:]
+        values[.speed] = liveSpeed
+        values[.rpm] = liveRPM
+        values[.fuelRate] = liveFuelRate
+        values[.coolant] = liveCoolant
+        values[.fuelLevel] = liveFuelLevel
+        values[.voltage] = liveVoltage
+        values[.load] = liveLoad
+        return LiveSnapshot(values: values, stamps: liveStamps, linkUp: link.isReady,
+                            gpsSpeedKmh: liveGPSSpeed, gpsAt: liveGPSAt)
+    }
 
     private let link = OBDLink.shared
     /// Жизненный цикл поездки (PulseCore): когда начать, когда закончить, что накопить.
@@ -392,6 +415,10 @@ final class CarTripService: NSObject, ObservableObject, CLLocationManagerDelegat
         if let level = reading.fuelLevel { liveFuelLevel = level }
         if let load = reading.load { liveLoad = load }
         if let voltage = reading.voltage { liveVoltage = voltage }
+        let measured: [(LiveParam, Double?)] = [(.rpm, reading.rpm), (.speed, reading.speed), (.fuelRate, reading.maf),
+                                                (.coolant, reading.coolant), (.fuelLevel, reading.fuelLevel),
+                                                (.load, reading.load), (.voltage, reading.voltage)]
+        for (param, value) in measured where value != nil { liveStamps[param] = now }
 
         let obd = OBDReading(rpm: reading.rpm, speed: reading.speed, maf: reading.maf,
                              coolant: reading.coolant, fuelLevel: reading.fuelLevel)
@@ -481,6 +508,10 @@ final class CarTripService: NSObject, ObservableObject, CLLocationManagerDelegat
         let query = reason == .recovered ? nil : CarPrefs.selectedOdometerQuery
         let wantsOdometer = query != nil && canBus && link.isReady
         var pending = PendingTrip(draft: finished, reason: reason, finishedAt: Date(), needsOdometer: wantsOdometer)
+        let record = TripRecord(draft: finished, uid: pending.id, odoEnd: nil)
+        lastSummary = TripSummary(record: record, reason: reason, fuelFactor: CarPrefs.fuelCorrection,
+                                  fuelPrice: UserDefaults.standard.double(forKey: CarPrefs.fuelPrice),
+                                  save: record.isLongEnough(minKm: CarPrefs.minTripKm) ? .saving : .tooShort)
         enqueue(pending)
         guard wantsOdometer, let query else {
             flushQueue()
@@ -671,7 +702,8 @@ final class CarTripService: NSObject, ObservableObject, CLLocationManagerDelegat
             let journal = SwiftDataJournal(store: MainStore.shared)
             var failures: [String] = []
             for pending in ready {
-                switch TripCommit.commit(pending, queue: diskQueue, journal: journal, minKm: minKm) {
+                let outcome = TripCommit.commit(pending, queue: diskQueue, journal: journal, minKm: minKm)
+                switch outcome {
                 case let .inserted(record):
                     self?.tripStored(record, draft: pending.draft)
                 case .alreadyStored, .tooShort:
@@ -679,6 +711,7 @@ final class CarTripService: NSObject, ObservableObject, CLLocationManagerDelegat
                 case let .failed(message):
                     failures.append(message)
                 }
+                self?.updateSummary(id: pending.id, outcome: outcome)
             }
             guard let self else { return }
             let left = diskQueue.load()
@@ -701,6 +734,19 @@ final class CarTripService: NSObject, ObservableObject, CLLocationManagerDelegat
                 }
             }
         }
+    }
+
+    /// Сводка на вкладке «Поездка» показывает, записана ли поездка.
+    private func updateSummary(id: String, outcome: TripCommit.Outcome) {
+        guard var summary = lastSummary, summary.id == id else { return }
+        switch outcome {
+        case .inserted, .alreadyStored: summary.save = .saved
+        case .tooShort: summary.save = .tooShort
+        case .failed: summary.save = .waiting(MainStore.shared.problem != nil
+                                              ? "база не открылась — поездка ждёт в очереди"
+                                              : "не записалась — повторю через минуту")
+        }
+        lastSummary = summary
     }
 
     /// Поездка впервые записана в журнал: парковка, уведомление, адреса. При повторной попытке не повторяется.
@@ -1081,6 +1127,7 @@ final class CarTripService: NSObject, ObservableObject, CLLocationManagerDelegat
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
         if let latest = locations.last {
             liveGPSSpeed = latest.speed >= 0 ? latest.speed * 3.6 : nil
+            liveGPSAt = latest.timestamp
             liveAccuracy = latest.horizontalAccuracy >= 0 ? latest.horizontalAccuracy : nil
             liveAltitude = latest.verticalAccuracy >= 0 ? latest.altitude : nil
             liveCourse = latest.course >= 0 ? latest.course : nil

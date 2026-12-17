@@ -140,6 +140,14 @@ final class DashboardTests: XCTestCase {
         XCTAssertEqual(audio.ended(.voice), [], "владелец поставил видео на паузу — не включаем")
     }
 
+    func testStoppedSourceIsForgotten() {
+        var audio = AudioArbiter()
+        _ = audio.began(.media)
+        _ = audio.began(.guide)
+        XCTAssertEqual(audio.stopped(.media), [], "видео закрыто — не возвращается")
+        XCTAssertEqual(audio.ended(.guide), [])
+    }
+
     func testCallInterruptionResumesOnlyWhatPlayed() {
         var audio = AudioArbiter()
         _ = audio.began(.media)

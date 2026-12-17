@@ -33,6 +33,22 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
         synthesizer.stopSpeaking(at: .immediate)
     }
 
+    /// Приостановить рассказ на границе слова (уступить более важному звуку).
+    func pause() {
+        if synthesizer.isSpeaking { synthesizer.pauseSpeaking(at: .word) }
+    }
+
+    /// Продолжить приостановленный рассказ.
+    func resume() {
+        guard synthesizer.isPaused else { return }
+        if !VoiceSearch.recording {
+            let session = AVAudioSession.sharedInstance()
+            try? session.setCategory(.playback, mode: .voicePrompt, options: [.duckOthers])
+            try? session.setActive(true)
+        }
+        synthesizer.continueSpeaking()
+    }
+
     private func ended(_ utterance: AVSpeechUtterance) {
         DispatchQueue.main.async {
             self.completions.removeValue(forKey: utterance)?()
