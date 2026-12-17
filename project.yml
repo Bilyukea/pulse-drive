@@ -100,7 +100,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: pl.bilyukea.pulsedrive.lab
         PRODUCT_NAME: PulseDriveLab
-        MARKETING_VERSION: "0.1.0"
+        MARKETING_VERSION: "0.2.0"
         TARGETED_DEVICE_FAMILY: "1"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIconLab
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) LAB
