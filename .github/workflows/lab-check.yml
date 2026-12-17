@@ -22,6 +22,8 @@ jobs:
         scheme: [PulseDrive, PulseDriveLab]
     steps:
       - uses: actions/checkout@v4
+      - name: Версия Xcode
+        run: xcodebuild -version && ls /Applications | grep -i xcode
       - run: brew install xcodegen
       - run: xcodegen generate
       - uses: actions/cache@v4
@@ -39,7 +41,12 @@ jobs:
             -clonedSourcePackagesDirPath ~/spm \
             CODE_SIGNING_ALLOWED=NO \
             2>&1 | tee build.log | grep -E "error:|warning: .*(Lab|AppVariant)|BUILD (SUCCEEDED|FAILED)" || true
-          grep -q "BUILD SUCCEEDED" build.log
+          if ! grep -q "BUILD SUCCEEDED" build.log; then
+            echo "::group::Причина"
+            grep -n -A20 "Undefined symbols\|ld: \|error:" build.log | head -150
+            echo "::endgroup::"
+            exit 1
+          fi
       - name: Журнал сборки
         if: always()
         uses: actions/upload-artifact@v4
