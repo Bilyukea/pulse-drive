@@ -55,6 +55,11 @@ struct TripDraft: Codable {
     var gpsDrivingUntil: Double?
     /// Сколько литров (с поправочным коэффициентом) уже вычтено из расчётного остатка в баке.
     var fuelDeducted: Double? = 0
+    /// Когда адаптер впервые сообщил, что двигатель работает, секунды от начала записи (B7).
+    var engineFirstAt: Double?
+
+    /// С какой скорости по GPS считаем, что едет машина, а не человек идёт пешком, — для границ ручной поездки, км/ч.
+    static let gpsMovingCarKmh = 10.0
 
     /// Скорость по GPS, с которой считаем, что машина едет (а не человек идёт пешком), км/ч.
     static let gpsDrivingKmh = 15.0
@@ -159,16 +164,100 @@ struct TripDraft: Codable {
         return (point.kmh ?? 0) >= 3
     }
 
-    /// Закончить поездку: отрезок GPS, который ждал адаптер, уже никто не покроет.
+    /// Адаптер сообщил, что двигатель работает.
+    mutating func noteEngineRunning(at date: Date) {
+        let t = date.timeIntervalSince(start)
+        engineFirstAt = min(engineFirstAt ?? t, t)
+    }
+
+    /// Закончить поездку: отрезок GPS, который ждал адаптер, уже никто не покроет;
+    /// всё, что было до пуска двигателя и после его остановки, из поездки убирается (B7).
     mutating func close() {
-        guard let end = track.last?.t else { return }
-        flushPendingGps(to: end)
+        if let end = track.last?.t { flushPendingGps(to: end) }
+        trimToDrive()
+    }
+
+    // MARK: - Только езда (B7)
+
+    /// Оставить в поездке только время от пуска двигателя до его остановки.
+    ///
+    /// Начало: первый ответ адаптера «двигатель работает»; без адаптера (ручная запись по GPS) — начало разгона
+    /// перед первой точкой быстрее 10 км/ч. Конец: `lastAlive` — последний ответ «двигатель работает»
+    /// (или езда по GPS, пока адаптер молчит). Трек, журнал параметров, скорость и участки обрезаются по этим
+    /// границам, время пересчитывается от нового начала.
+    mutating func trimToDrive() {
+        var end = lastAlive.timeIntervalSince(start)
+        var starts: [Double] = engineFirstAt.map { [$0] } ?? []
+        // Ручная запись: машина могла поехать раньше, чем проснулся адаптер, — берём то, что раньше.
+        if manual, let gps = gpsDriveWindow() {
+            starts.append(gps.begin)
+            end = max(end, gps.end)
+        }
+        guard let begin = starts.min(), end > begin else { return }
+        let slack = 0.5
+        track = track.filter { $0.t >= begin - slack && $0.t <= end + slack }
+        samples = samples.filter { $0.t >= begin - slack && $0.t <= end + slack }
+        speeds = speeds.filter { $0.t >= begin - slack && $0.t <= end + slack }
+        distanceGps = Self.trackKm(track)
+        if hasObdSpeed {
+            // Участки целиком до пуска или после остановки — прочь; остальные — в границах поездки.
+            segments = segments?.compactMap { segment in
+                if segment.start < begin, segment.end < begin + 1 { return nil }
+                if segment.end > end, segment.start > end - 1 { return nil }
+                var kept = segment
+                kept.start = max(segment.start, begin)
+                kept.end = min(segment.end, end)
+                return kept
+            }
+        } else {
+            // Только GPS: пробег — по треку внутри границ.
+            segments = distanceGps > 0 ? [TripSegment(source: .gps, start: begin, end: end, km: distanceGps, fuelLiters: nil)] : []
+        }
+        lastAlive = start.addingTimeInterval(end)
+        guard begin > 0 else { return }
+        // Новое начало поездки — момент пуска (или начала разгона).
+        start = start.addingTimeInterval(begin)
+        track = track.map { TripPoint(t: max(0, $0.t - begin), lat: $0.lat, lon: $0.lon, kmh: $0.kmh) }
+        samples = samples.map { TripSample(t: max(0, $0.t - begin), kmh: $0.kmh, rpm: $0.rpm, lph: $0.lph, alt: $0.alt) }
+        speeds = speeds.map { TripSpeedSample(t: max(0, $0.t - begin), kmh: $0.kmh) }
+        segments = segments?.map {
+            TripSegment(source: $0.source, start: max(0, $0.start - begin), end: max(0, $0.end - begin), km: $0.km,
+                        fuelLiters: $0.fuelLiters)
+        }
+        engineFirstAt = engineFirstAt.map { max(0, $0 - begin) }
+    }
+
+    /// Границы езды по треку GPS: от начала разгона перед первой точкой быстрее 10 км/ч до остановки после последней.
+    func gpsDriveWindow() -> (begin: Double, end: Double)? {
+        func kmh(_ index: Int) -> Double { track[index].kmh ?? 0 }
+        guard let first = track.firstIndex(where: { ($0.kmh ?? 0) >= Self.gpsMovingCarKmh }),
+              let last = track.lastIndex(where: { ($0.kmh ?? 0) >= Self.gpsMovingCarKmh }) else { return nil }
+        // Назад — пока машина разгонялась (скорость к началу убывает, но ещё не ноль и не пешком ровным шагом).
+        var i = first
+        while i > 0, kmh(i - 1) >= 3, kmh(i - 1) < kmh(i) { i -= 1 }
+        // Вперёд — пока тормозила до остановки.
+        var j = last
+        while j < track.count - 1, kmh(j + 1) >= 3, kmh(j + 1) < kmh(j) { j += 1 }
+        return (track[i].t, track[j].t)
+    }
+
+    /// Пробег по точкам трека, км (как при записи: без скачков быстрее 250 км/ч).
+    static func trackKm(_ points: [TripPoint]) -> Double {
+        var km = 0.0
+        for (a, b) in zip(points, points.dropFirst()) {
+            let step = OBDMath.haversineKm(lat1: a.lat, lon1: a.lon, lat2: b.lat, lon2: b.lon)
+            let dt = b.t - a.t
+            if dt > 0, step / (dt / 3600) < 250 { km += step }
+        }
+        return km
     }
 
     /// Черновик версии 1.7 после обновления: весь пробег до этого момента — один участок.
     mutating func upgradeLegacy() {
         if tripID == nil { tripID = UUID().uuidString }
         if segments == nil {
+            // Автоматическая поездка 1.7 начиналась с пуска двигателя; ручная с адаптером — считаем так же.
+            if engineFirstAt == nil, !manual || hasObdSpeed { engineFirstAt = 0 }
             let t = lastAlive.timeIntervalSince(start)
             let legacyKm = hasObdSpeed && distanceObd > 0 ? distanceObd : distanceGps
             segments = TripSegments.legacy(obdKm: hasObdSpeed ? legacyKm : 0, gpsKm: legacyKm, duration: t,

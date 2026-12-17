@@ -105,6 +105,7 @@ struct TripEngine {
         if alive {
             if draft == nil { effects += begin(at: now, manual: false) }
             draft?.lastAlive = now
+            draft?.noteEngineRunning(at: now)
         }
         guard draft != nil else { return effects }
         if let speed = reading.speed {
@@ -136,8 +137,10 @@ struct TripEngine {
         guard draft != nil else { return [] }
         let moving = draft?.addLocation(lat: fix.lat, lon: fix.lon, accuracy: fix.accuracy, gpsSpeed: fix.speed,
                                         altitude: fix.altitude, at: fix.at) ?? false
-        // Ручная запись «жива», пока машина движется.
-        if moving, draft?.manual == true { draft?.lastAlive = fix.at }
+        // Ручная запись «жива», пока едет машина: пешком (медленнее 10 км/ч) — не считается (B7).
+        // Если адаптер на связи, концом поездки служит остановка двигателя.
+        let carMoving = fix.speed >= 0 ? fix.speed * 3.6 >= TripDraft.gpsMovingCarKmh : moving
+        if carMoving, draft?.manual == true, draft?.engineFirstAt == nil { draft?.lastAlive = fix.at }
         // Автоматическая: адаптер молчит, а GPS видит езду — поездка продолжается (B4).
         if draft?.manual == false, adapterSilent(at: fix.at), fix.speed * 3.6 >= TripDraft.gpsDrivingKmh {
             draft?.lastAlive = fix.at
@@ -162,7 +165,8 @@ struct TripEngine {
     /// «Закончить» — ручную или автоматическую запись.
     mutating func stop(at now: Date) -> [Effect] {
         guard draft != nil else { return [] }
-        draft?.lastAlive = now
+        // Двигатель ещё работает — поездка до нажатия; заглушён — до его остановки, а не до нажатия (B7).
+        if engineAlive, !adapterSilent(at: now) { draft?.lastAlive = now }
         return finish(.manualStop)
     }
 
