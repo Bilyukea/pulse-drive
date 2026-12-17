@@ -42,10 +42,15 @@ struct TripSimulator {
     /// Черновик в том виде, в каком он лежит на диске (последнее сохранение).
     private(set) var savedDraft: Data?
     private(set) var appRestarts = 0
+    /// Сколько раз движок велел сохранить черновик.
+    private(set) var draftSaves = 0
     /// Все события, поданные в движок, — в формате сырой записи (для проверки воспроизведения).
     private(set) var events: [RawEvent] = []
     let startDate: Date
     var fuelCorrection = 1.0
+    /// Сохранять черновик «на диск» (в память) при каждом сохранении. Для очень длинных прогонов можно выключить:
+    /// перезапуск приложения тогда не моделируется.
+    var persistsDrafts = true
 
     private var lat = 0.0
     private var linkUp = false
@@ -135,7 +140,8 @@ struct TripSimulator {
             case .began:
                 break
             case .saveDraft:
-                savedDraft = engine.draft.flatMap { try? JSONEncoder().encode($0) }
+                draftSaves += 1
+                if persistsDrafts { savedDraft = engine.draft.flatMap { try? JSONEncoder().encode($0) } }
             case let .finished(draft, reason):
                 finished.append(Finished(draft: draft, reason: reason))
                 savedDraft = nil
