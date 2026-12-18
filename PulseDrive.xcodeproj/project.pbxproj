@@ -55,6 +55,7 @@
 		45658CB194589485D1D8BE53 /* TripEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = A657A96F3F3D3D6A7CAD343F /* TripEngine.swift */; };
 		46339683237EC432D9978031 /* VoiceSearch.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA17E08132503A4D0FF042E1 /* VoiceSearch.swift */; };
 		465E0600CEAA88A1361DDED5 /* TripQueue.swift in Sources */ = {isa = PBXBuildFile; fileRef = E985906A0865EB9F505BA802 /* TripQueue.swift */; };
+		48AB574138446BE33347C5C5 /* BatteryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 535A042B53515D05CABABC6B /* BatteryView.swift */; };
 		4D3809A536BD3EFBF849693D /* TripRecord.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5D6E44A576B11F5E330F0DD8 /* TripRecord.swift */; };
 		4FC9FA17FABC0C4F09075958 /* CarNavigationView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2D9D0EA00EF210DC077FB24F /* CarNavigationView.swift */; };
 		53BC405C358EAEF24F3325A6 /* CarTripDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0D9D82E3B2FCED6A0A42886 /* CarTripDetailView.swift */; };
@@ -69,6 +70,7 @@
 		64E2E0CC4A7C971F2B7A4D5B /* CarPlaces.swift in Sources */ = {isa = PBXBuildFile; fileRef = 029FF36EE5277A0A917820BA /* CarPlaces.swift */; };
 		64F0E2218E5AA834EF4EA5AD /* VoiceSearch.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA17E08132503A4D0FF042E1 /* VoiceSearch.swift */; };
 		66858491F29D934AA82DE6E6 /* CloudSpeech.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4450A32F02BE8C633294B90E /* CloudSpeech.swift */; };
+		68E766A45D9197B96C7F1418 /* BatteryStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = FD2D535578AAF61A06685219 /* BatteryStore.swift */; };
 		6A9B6F7BEBA0267235D9C27E /* RouteElevation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 40651E433F75DF6998EDA120 /* RouteElevation.swift */; };
 		6C88F3BDD79006CF72631D95 /* Battery.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5D8B5E8095438B00139C90C /* Battery.swift */; };
 		6E4103C0E4E213557F502516 /* CarPlacesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F32987062B269CF2A1D4D8D3 /* CarPlacesView.swift */; };
@@ -91,6 +93,7 @@
 		9101D28DA2A33369664B8800 /* TripDraft.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6460A12EB1EC190B77D5AEB5 /* TripDraft.swift */; };
 		9268EE6EC600049B3EB62B8D /* TrackCleaner.swift in Sources */ = {isa = PBXBuildFile; fileRef = 65A1A7DF99322D53AA51A965 /* TrackCleaner.swift */; };
 		92841B483B25D3D19CD06E64 /* StoreIntegrationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7004523D420452BF7F45918 /* StoreIntegrationTests.swift */; };
+		92F7BFCF9ED70CD52D4130C9 /* BatteryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 535A042B53515D05CABABC6B /* BatteryView.swift */; };
 		9335B0762576FBD8E4641C07 /* TripQueue.swift in Sources */ = {isa = PBXBuildFile; fileRef = E985906A0865EB9F505BA802 /* TripQueue.swift */; };
 		9676C3EED7B14796662EB57F /* GaugeOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = 187A1C8FFC712EF75166FD5D /* GaugeOverlay.swift */; };
 		977D68FDD487320013E81C5A /* Sections.swift in Sources */ = {isa = PBXBuildFile; fileRef = 499AC21B74D6FCAF31BACF24 /* Sections.swift */; };
@@ -122,6 +125,7 @@
 		C57E5654FF40E4893F8E596F /* Sections.swift in Sources */ = {isa = PBXBuildFile; fileRef = 499AC21B74D6FCAF31BACF24 /* Sections.swift */; };
 		C61BF64697DF6B57FE92F133 /* Formatting.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5573039EC118847CD68C80D3 /* Formatting.swift */; };
 		C7155F0C2EDE1F40524F4718 /* KeyboardDismiss.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1F7828E8FC6410D72F18D0AB /* KeyboardDismiss.swift */; };
+		CB3F92B814E823AD29A1FE46 /* BatteryStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = FD2D535578AAF61A06685219 /* BatteryStore.swift */; };
 		CE7665B7229762B41EC33497 /* VoiceStatusBanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9E1B99A6DB4ADD1F334E6664 /* VoiceStatusBanner.swift */; };
 		CF5505BC49EFF5341351DA07 /* CompactGauges.swift in Sources */ = {isa = PBXBuildFile; fileRef = 17966F54F8CAE353ECD942AE /* CompactGauges.swift */; };
 		CF9AF3E7F8A710229F3EE4F3 /* CarPlaces.swift in Sources */ = {isa = PBXBuildFile; fileRef = 029FF36EE5277A0A917820BA /* CarPlaces.swift */; };
@@ -178,6 +182,7 @@
 		4A22D3C085AD50BDFEA92093 /* PulseDriveIntents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PulseDriveIntents.swift; sourceTree = "<group>"; };
 		4B42BB902852B556095A13C0 /* AudioCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioCoordinator.swift; sourceTree = "<group>"; };
 		4FAFE4EEA2A1FECB8C379886 /* PulseDriveLabTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = PulseDriveLabTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		535A042B53515D05CABABC6B /* BatteryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BatteryView.swift; sourceTree = "<group>"; };
 		5573039EC118847CD68C80D3 /* Formatting.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Formatting.swift; sourceTree = "<group>"; };
 		558ED022A57C260634FBBE01 /* ParkingDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ParkingDetailView.swift; sourceTree = "<group>"; };
 		56BBFF1BAB171695F1238359 /* OBDLink.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OBDLink.swift; sourceTree = "<group>"; };
@@ -223,6 +228,7 @@
 		E985906A0865EB9F505BA802 /* TripQueue.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TripQueue.swift; sourceTree = "<group>"; };
 		EB1D6345C481D3A87298A979 /* AutoView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AutoView.swift; sourceTree = "<group>"; };
 		F32987062B269CF2A1D4D8D3 /* CarPlacesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CarPlacesView.swift; sourceTree = "<group>"; };
+		FD2D535578AAF61A06685219 /* BatteryStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BatteryStore.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -291,6 +297,7 @@
 			isa = PBXGroup;
 			children = (
 				4B42BB902852B556095A13C0 /* AudioCoordinator.swift */,
+				FD2D535578AAF61A06685219 /* BatteryStore.swift */,
 				602730C954C52CF8AC4B8882 /* CarTripService.swift */,
 				4704BA3E0D34C1662368C1B6 /* CloudVoice.swift */,
 				33A6D71BB30593F5B1162E06 /* NotificationService.swift */,
@@ -398,6 +405,7 @@
 			isa = PBXGroup;
 			children = (
 				EB1D6345C481D3A87298A979 /* AutoView.swift */,
+				535A042B53515D05CABABC6B /* BatteryView.swift */,
 				17966F54F8CAE353ECD942AE /* CompactGauges.swift */,
 				558ED022A57C260634FBBE01 /* ParkingDetailView.swift */,
 				E89D0EED14FF2C3B0E657CE2 /* TripHomeView.swift */,
@@ -595,6 +603,8 @@
 				B0F943D8D1082FA1A127E54B /* AudioCoordinator.swift in Sources */,
 				0C94A1EC0CC85F760A64C643 /* AutoView.swift in Sources */,
 				6C88F3BDD79006CF72631D95 /* Battery.swift in Sources */,
+				68E766A45D9197B96C7F1418 /* BatteryStore.swift in Sources */,
+				92F7BFCF9ED70CD52D4130C9 /* BatteryView.swift in Sources */,
 				799B844903A91FA8F19DB41E /* CarJournalView.swift in Sources */,
 				8FC482CB0A9D317199A22C5C /* CarMonitorView.swift in Sources */,
 				214D6B4C0EAEC0DD451AAC18 /* CarNavigationView.swift in Sources */,
@@ -687,6 +697,8 @@
 				F900AC2868144BDAD9344423 /* AudioCoordinator.swift in Sources */,
 				BFE0C0437F3368A7F0E8EAF1 /* AutoView.swift in Sources */,
 				1935EEF54698D8D737B87B20 /* Battery.swift in Sources */,
+				CB3F92B814E823AD29A1FE46 /* BatteryStore.swift in Sources */,
+				48AB574138446BE33347C5C5 /* BatteryView.swift in Sources */,
 				8D718049BC91C96E9500B66D /* CarJournalView.swift in Sources */,
 				30671232819F91A7EDDD5D52 /* CarMonitorView.swift in Sources */,
 				4FC9FA17FABC0C4F09075958 /* CarNavigationView.swift in Sources */,
@@ -857,7 +869,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.5.0;
+				MARKETING_VERSION = 0.6.0;
 				PRODUCT_BUNDLE_IDENTIFIER = pl.bilyukea.pulsedrive.lab;
 				PRODUCT_NAME = PulseDriveLab;
 				SDKROOT = iphoneos;
@@ -893,7 +905,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.5.0;
+				MARKETING_VERSION = 0.6.0;
 				PRODUCT_BUNDLE_IDENTIFIER = pl.bilyukea.pulsedrive.lab;
 				PRODUCT_NAME = PulseDriveLab;
 				SDKROOT = iphoneos;
