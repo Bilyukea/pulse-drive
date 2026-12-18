@@ -23,6 +23,8 @@ struct TripHomeView: View {
     @AppStorage(CarPrefs.enabled) private var autoRecord = false
     @AppStorage(CarPrefs.carName) private var carName = CarPrefs.defaultCarName
     @AppStorage("trip.summaryDismissed") private var dismissedSummary = ""
+    /// Карточка аккумулятора — только если включена в разделе «Аккумулятор».
+    @AppStorage(BatteryPrefs.onHomeKey) private var batteryOnHome = false
     @State private var confirmStop = false
     @State private var openedTrip: CarTrip?
     @State private var position: MapCameraPosition = .userLocation(followsHeading: false, fallback: .automatic)
@@ -110,6 +112,12 @@ struct TripHomeView: View {
                     .font(.subheadline)
                     .foregroundStyle(autoRecord ? Color.secondary : Color.orange)
             }
+        }
+        if batteryOnHome {
+            NavigationLink { BatteryView() } label: {
+                card { BatteryHomeCard() }
+            }
+            .buttonStyle(.plain)
         }
         if let spot = parkings.first {
             NavigationLink { ParkingDetailView(spot: spot) } label: {

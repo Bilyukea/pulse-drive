@@ -212,6 +212,13 @@ final class CarTripService: NSObject, ObservableObject, CLLocationManagerDelegat
     private(set) var lastPollDuration: TimeInterval?
     private(set) var lastPollAt: Date?
 
+    /// Аккумулятор (Lab): замеры напряжения превращаются в события покоя, пуска и зарядки.
+    private var battery = BatteryWatch(stoppedAt: BatteryPrefs.stoppedAt)
+    /// Блок двигателя отвечает (зажигание включено), хотя двигатель не работает.
+    private var ignitionOn = false
+    /// Когда на стоянке последний раз проверяли блок двигателя (запрос в шину).
+    private var parkedProbeAt = Date.distantPast
+
     private lazy var locationManager: CLLocationManager = {
         let manager = CLLocationManager()
         manager.delegate = self
@@ -303,6 +310,13 @@ final class CarTripService: NSObject, ObservableObject, CLLocationManagerDelegat
             guard !pids.isEmpty else {
                 self.status = "Адаптер на связи, зажигание выключено"
                 self.finishIfStale()
+                self.ignitionOn = false
+                // Lab: на стоянке в шину машины не стучимся каждые 3 секунды — только напряжение и редкие проверки.
+                if self.parkedModeAllowed {
+                    self.parkedProbeAt = Date()
+                    self.parked(token)
+                    return
+                }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.bootstrap(token) }
                 return
             }
@@ -404,6 +418,12 @@ final class CarTripService: NSObject, ObservableObject, CLLocationManagerDelegat
         consume(reading, at: Date())
         // В фоне система даёт приложению около 10 секунд после каждого ответа адаптера,
         // поэтому пауза между опросами короткая даже при заглушённом двигателе.
+        if parkedModeAllowed {
+            ignitionOn = reading.rpm != nil
+            parkedProbeAt = Date()
+            parked(token)
+            return
+        }
         let period = engineAlive ? 1.0 : 3.0
         let delay = max(0.15, period - Date().timeIntervalSince(started))
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in self?.cycle(token) }
@@ -427,6 +447,12 @@ final class CarTripService: NSObject, ObservableObject, CLLocationManagerDelegat
         raw { .obd(t: $0, rpm: obd.rpm, speed: obd.speed, maf: obd.maf, coolant: obd.coolant, fuelLevel: obd.fuelLevel) }
         syncEngineConfig()
         let effects = engine.obd(obd, at: now)
+        if AppVariant.newInterface {
+            ignitionOn = reading.rpm != nil
+            if let voltage = reading.voltage { feedBattery(battery.sample(voltage + BatteryPrefs.offset, at: now)) }
+            if let coolant = reading.coolant { feedBattery(battery.coolant(coolant, at: now)) }
+            feedBattery(battery.engine(running: engineAlive, at: now))
+        }
         guard draft != nil || !effects.isEmpty else {
             status = reading.rpm == nil ? "Адаптер на связи, зажигание выключено" : "Адаптер на связи, двигатель не работает"
             return
@@ -438,6 +464,71 @@ final class CarTripService: NSObject, ObservableObject, CLLocationManagerDelegat
             status = "Запись по GPS (адаптер на связи)"
         } else {
             status = obd.isAlive ? "Идёт запись поездки" : "Двигатель заглушён — жду продолжения"
+        }
+    }
+
+    // MARK: - Стоянка (Lab)
+
+    /// Двигатель не работает и поездки нет — опрос переходит в режим стоянки.
+    private var parkedModeAllowed: Bool { AppVariant.newInterface && draft == nil && !engineAlive }
+
+    /// Режим стоянки: напряжение раз в секунду (его меряет адаптер, машина не задействована), при просадке —
+    /// как можно чаще, чтобы поймать провал при пуске; блок двигателя — раз в 2 с при включённом зажигании,
+    /// иначе раз в 20–60 с. Подскок напряжения до зарядного — двигатель заведён, сразу проверяем обороты.
+    private func parked(_ token: Int) {
+        guard token == pollToken, link.isReady else { return }
+        let now = Date()
+        let sinceProbe = now.timeIntervalSince(parkedProbeAt)
+        let probeEvery = ParkedPoll.probeInterval(now: now, stoppedAt: battery.stoppedAt, ignitionOn: ignitionOn)
+        if sinceProbe >= probeEvery || (battery.running && sinceProbe >= 2) {
+            parkedProbeAt = now
+            probeEngine(token)
+            return
+        }
+        link.send("ATRV", timeout: 2) { [weak self] response in
+            guard let self, token == self.pollToken else { return }
+            let at = Date()
+            self.lastActivity = at
+            if let raw = response.flatMap(OBDMath.voltage) {
+                self.liveVoltage = raw
+                self.liveStamps[.voltage] = at
+                self.feedBattery(self.battery.sample(raw + BatteryPrefs.offset, at: at))
+            }
+            let wait = ParkedPoll.voltageInterval(now: at, burstUntil: self.battery.burstUntil)
+            if wait < 0.1 {
+                self.parked(token)
+            } else {
+                DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in self?.parked(token) }
+            }
+        }
+    }
+
+    /// Один запрос оборотов: заведён — обычный опрос и запись поездки; нет — дальше стоянка.
+    private func probeEngine(_ token: Int) {
+        guard !supported.isEmpty else {
+            bootstrap(token)
+            return
+        }
+        link.send("010C", timeout: 3) { [weak self] response in
+            guard let self, token == self.pollToken else { return }
+            self.lastActivity = Date()
+            let rpm = response.flatMap(OBDMath.rpm)
+            self.ignitionOn = rpm != nil
+            if let rpm, rpm > 0 {
+                self.cycle(token)
+                return
+            }
+            self.status = rpm == nil ? "Адаптер на связи, зажигание выключено" : "Адаптер на связи, двигатель не работает"
+            self.parked(token)
+        }
+    }
+
+    private func feedBattery(_ events: [BatteryEvent]) {
+        BatteryPrefs.stoppedAt = battery.stoppedAt
+        BatteryStore.shared.add(events)
+        if let volts = battery.lastVolts, let at = battery.lastAt {
+            let state = battery.running ? "Двигатель работает" : (ignitionOn ? "Зажигание включено" : "Стоянка")
+            BatteryStore.shared.live(volts, at: at, state: state)
         }
     }
 

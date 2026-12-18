@@ -34,6 +34,9 @@ struct AutoView: View {
                         Label(page.title, systemImage: page.icon)
                     }
                 }
+                NavigationLink { BatteryView() } label: {
+                    Label("Аккумулятор", systemImage: "minus.plus.batteryblock")
+                }
                 Button {
                     gaugesShown = true
                 } label: {
