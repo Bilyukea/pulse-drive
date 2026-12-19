@@ -162,19 +162,32 @@ enum GaugeProfile: String, CaseIterable, Codable, Identifiable {
         }
     }
 
-    /// Не больше трёх дополнительных значений рядом со скоростью.
-    static let maxVisible = 3
-
-    func gauges(custom: [DashGauge]) -> [DashGauge] {
+    /// Набор по умолчанию. Ограничения на количество нет (владелец, 19.12.2026): у каждого профиля свой набор,
+    /// приборы не поместились в строку — строка прокручивается.
+    var defaultGauges: [DashGauge] {
         switch self {
         case .city: return [.instant, .average, .coolant]
         case .highway: return [.average, .remaining, .cost]
         case .minimum: return []
-        case .custom: return Array(custom.prefix(Self.maxVisible))
+        case .custom: return [.rpm, .instant, .average]
         }
     }
 
+    /// Приборы профиля: сохранённый владельцем набор или набор по умолчанию.
+    func gauges(stored: [DashGauge]?) -> [DashGauge] {
+        stored ?? defaultGauges
+    }
+
+    /// Совместимость: «Свой» — переданный набор, остальные — по умолчанию.
+    func gauges(custom: [DashGauge]) -> [DashGauge] {
+        self == .custom ? custom : defaultGauges
+    }
+
     /// Что показать сейчас: значения без данных не выводятся (никаких «бак?» и рядов прочерков).
+    func visible(stored: [DashGauge]?, available: Set<DashGauge>) -> [DashGauge] {
+        gauges(stored: stored).filter(available.contains)
+    }
+
     func visible(custom: [DashGauge], available: Set<DashGauge>) -> [DashGauge] {
         gauges(custom: custom).filter(available.contains)
     }

@@ -12,6 +12,29 @@ enum DashboardControl {
         GaugeProfile(rawValue: UserDefaults.standard.string(forKey: profileKey) ?? "") ?? .city
     }
 
+    /// Где хранится набор приборов профиля («Свой» — под прежним ключом).
+    static func key(_ profile: GaugeProfile) -> String {
+        profile == .custom ? customKey : "nav.gauges.\(profile.rawValue)"
+    }
+
+    /// Набор, сохранённый владельцем; nil — набор по умолчанию.
+    static func stored(_ profile: GaugeProfile) -> [DashGauge]? {
+        guard let raw = UserDefaults.standard.string(forKey: key(profile)) else { return nil }
+        return GaugeProfile.parseCustom(raw)
+    }
+
+    static func gauges(_ profile: GaugeProfile) -> [DashGauge] {
+        profile.gauges(stored: stored(profile))
+    }
+
+    static func store(_ gauges: [DashGauge]?, for profile: GaugeProfile) {
+        if let gauges {
+            UserDefaults.standard.set(GaugeProfile.storeCustom(gauges), forKey: key(profile))
+        } else {
+            UserDefaults.standard.removeObject(forKey: key(profile))
+        }
+    }
+
     /// Голосовая команда меняет только то, что видно. Маршрут не перестраивается, сбор параметров не останавливается.
     static func apply(_ intent: DashboardIntent) {
         let defaults = UserDefaults.standard
@@ -21,8 +44,7 @@ enum DashboardControl {
         case .showGauges:
             defaults.set(true, forKey: shownKey)
         case .showFuel:
-            let custom = GaugeProfile.parseCustom(defaults.string(forKey: customKey) ?? defaultCustom)
-            if !profile.gauges(custom: custom).contains(where: { $0 == .average || $0 == .instant }) {
+            if !gauges(profile).contains(where: { $0 == .average || $0 == .instant }) {
                 defaults.set(GaugeProfile.city.rawValue, forKey: profileKey)
             }
             defaults.set(true, forKey: shownKey)
@@ -126,7 +148,8 @@ struct GaugeValues {
     }
 }
 
-/// Компактная группа приборов поверх карты навигатора: до трёх значений одной плашкой (C2).
+/// Компактная группа приборов поверх карты навигатора одной плашкой (C2); сколько угодно значений —
+/// не поместились, плашка прокручивается вбок.
 /// Скорость здесь не показывается — она одна, в нижней строке навигатора.
 struct CompactGaugeBar: View {
     @ObservedObject private var service = CarTripService.shared
@@ -141,8 +164,10 @@ struct CompactGaugeBar: View {
         TimelineView(.periodic(from: .now, by: 1)) { timeline in
             let values = GaugeValues(service: service, now: timeline.date, price: price, tank: tank)
             let profile = GaugeProfile(rawValue: profileRaw) ?? .city
-            let shown = profile.visible(custom: GaugeProfile.parseCustom(customRaw), available: values.available)
+            let _ = customRaw
+            let shown = profile.visible(stored: DashboardControl.stored(profile), available: values.available)
             if !collapsed, !shown.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 12) {
                     ForEach(shown, id: \.self) { gauge in
                         HStack(spacing: 4) {
@@ -161,6 +186,9 @@ struct CompactGaugeBar: View {
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 7)
+                }
+                .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+                .fixedSize(horizontal: shown.count <= 3, vertical: true)
                 .background(.regularMaterial, in: Capsule())
                 .transition(.opacity)
             }
@@ -177,7 +205,20 @@ struct GaugeProfilePicker: View {
     @AppStorage(CarPrefs.tankLiters) private var tank = 0.0
     @Environment(\.dismiss) private var dismiss
 
-    private var custom: [DashGauge] { GaugeProfile.parseCustom(customRaw) }
+    @State private var refresh = 0
+
+    private var profile: GaugeProfile { GaugeProfile(rawValue: profileRaw) ?? .city }
+    private var current: [DashGauge] {
+        let _ = refresh
+        let _ = customRaw
+        return DashboardControl.gauges(profile)
+    }
+
+    private func save(_ list: [DashGauge]) {
+        DashboardControl.store(list, for: profile)
+        if profile == .custom { customRaw = GaugeProfile.storeCustom(list) }
+        refresh += 1
+    }
 
     var body: some View {
         NavigationStack {
@@ -187,32 +228,31 @@ struct GaugeProfilePicker: View {
                         ForEach(GaugeProfile.allCases) { Text($0.title).tag($0.rawValue) }
                     }
                     .pickerStyle(.segmented)
-                    let profile = GaugeProfile(rawValue: profileRaw) ?? .city
-                    let gauges = profile.gauges(custom: custom)
-                    Text(gauges.isEmpty ? "Только скорость в нижней строке" : gauges.map(\.title).joined(separator: " · "))
+                    Text(current.isEmpty ? "Только скорость в нижней строке" : current.map(\.title).joined(separator: " · "))
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 } footer: {
-                    Text("Не больше трёх значений рядом со скоростью. Прибор без данных не показывается. Скрытый прибор продолжает собирать данные.")
+                    Text("Приборов сколько угодно; не поместились в строку — она прокручивается. Прибор без данных не показывается. Скрытый прибор продолжает собирать данные.")
                 }
                 Section {
-                    ForEach(custom, id: \.self) { gauge in
+                    ForEach(current, id: \.self) { gauge in
                         Label(gauge.title, systemImage: gauge.icon)
                     }
                     .onMove { from, to in
-                        var list = custom
+                        var list = current
                         list.move(fromOffsets: from, toOffset: to)
-                        customRaw = GaugeProfile.storeCustom(list)
+                        save(list)
                     }
                     .onDelete { offsets in
-                        var list = custom
+                        var list = current
                         list.remove(atOffsets: offsets)
-                        customRaw = GaugeProfile.storeCustom(list)
+                        save(list)
                     }
-                    if custom.count < GaugeProfile.maxVisible {
+                    let missing = DashGauge.allCases.filter { !current.contains($0) }
+                    if !missing.isEmpty {
                         Menu {
-                            ForEach(DashGauge.allCases.filter { !custom.contains($0) }, id: \.self) { gauge in
-                                Button { customRaw = GaugeProfile.storeCustom(custom + [gauge]) } label: {
+                            ForEach(missing, id: \.self) { gauge in
+                                Button { save(current + [gauge]) } label: {
                                     Label(gauge.title, systemImage: gauge.icon)
                                 }
                             }
@@ -220,10 +260,16 @@ struct GaugeProfilePicker: View {
                             Label("Добавить прибор", systemImage: "plus.circle")
                         }
                     }
+                    if DashboardControl.stored(profile) != nil, profile != .custom {
+                        Button("Вернуть набор по умолчанию") {
+                            DashboardControl.store(nil, for: profile)
+                            refresh += 1
+                        }
+                    }
                 } header: {
-                    Text("Свой профиль — порядок и состав")
+                    Text("Профиль «\(profile.title)» — порядок и состав")
                 } footer: {
-                    Text("Порядок меняется перетаскиванием (кнопка «Изменить»).")
+                    Text("Порядок меняется перетаскиванием (кнопка «Изменить»). У каждого профиля свой набор.")
                 }
                 Section {
                     LabeledContent("Цена топлива, zł за литр") {

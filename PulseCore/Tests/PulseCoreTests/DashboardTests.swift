@@ -72,11 +72,15 @@ final class DashboardTests: XCTestCase {
 
     // MARK: Профили приборов
 
-    func testProfilesShowAtMostThreeAndHideMissing() {
+    func testProfilesShowAnyNumberAndHideMissing() {
         let all = Set(DashGauge.allCases)
         XCTAssertEqual(GaugeProfile.city.visible(custom: [], available: all), [.instant, .average, .coolant])
         XCTAssertEqual(GaugeProfile.minimum.visible(custom: [], available: all), [])
-        XCTAssertEqual(GaugeProfile.custom.visible(custom: [.voltage, .rpm, .load, .cost], available: all), [.voltage, .rpm, .load])
+        XCTAssertEqual(GaugeProfile.custom.visible(custom: [.voltage, .rpm, .load, .cost], available: all), [.voltage, .rpm, .load, .cost])
+        // У каждого профиля свой набор любой длины; без сохранённого — набор по умолчанию.
+        XCTAssertEqual(GaugeProfile.city.visible(stored: DashGauge.allCases, available: all), DashGauge.allCases)
+        XCTAssertEqual(GaugeProfile.minimum.visible(stored: [.rpm, .coolant], available: all), [.rpm, .coolant])
+        XCTAssertEqual(GaugeProfile.highway.visible(stored: nil, available: all), [.average, .remaining, .cost])
         // Остаток в баке не введён — виджет скрыт, а не «бак?».
         XCTAssertEqual(GaugeProfile.highway.visible(custom: [], available: all.subtracting([.remaining])), [.average, .cost])
     }
