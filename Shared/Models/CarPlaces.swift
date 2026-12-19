@@ -57,6 +57,16 @@ final class ParkingSpot {
     var note: String = ""
     /// Записано автоматически по концу поездки.
     var automatic: Bool = false
+    // Lab 0.4 (D): подробности парковки. Новые поля с пустыми значениями — лёгкая миграция.
+    var floor: String = ""
+    var sector: String = ""
+    @Attribute(.externalStorage) var photo: Data?
+    /// До какого времени оплачено; напоминание — за 10 минут.
+    var paidUntil: Date?
+    /// Идентификатор запланированного напоминания (чтобы отменить при правке или выезде).
+    var reminderID: String = ""
+    /// Точность последней точки, м (если известна).
+    var accuracy: Double?
 
     init(lat: Double, lon: Double, automatic: Bool, date: Date = Date()) {
         self.lat = lat

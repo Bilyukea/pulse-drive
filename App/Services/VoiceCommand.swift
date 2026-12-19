@@ -8,6 +8,8 @@ enum ClaudeAPI {
     static var apiKey: String {
         let key = (Bundle.main.object(forInfoDictionaryKey: "AnthropicApiKey") as? String ?? "")
             .trimmingCharacters(in: .whitespaces)
+        // В Lab ключ Claude не используется, даже если попал в сборку.
+        guard AppVariant.allowsClaude else { return "" }
         return key.hasPrefix("$(") ? "" : key
     }
 
@@ -139,7 +141,7 @@ enum CommandParser {
     static func parse(_ text: String, polish: String = "", savedPlaces: [String], navigating: Bool,
                       near: CLLocationCoordinate2D? = nil,
                       history: [[String: String]] = []) async -> (VoiceCommand, viaClaude: Bool) {
-        if ClaudeAPI.isAvailable,
+        if ClaudeAPI.isAvailable, PrivacySettings.isEnabled(.cloudVoice),
            let command = try? await askClaude(text, polish: polish, savedPlaces: savedPlaces,
                                               navigating: navigating, near: near, history: history) {
             return (command, true)
@@ -149,7 +151,7 @@ enum CommandParser {
 
     /// Поисковый запрос места из фразы — для голосового поиска в «Местах». nil — оставить как распознано.
     static func placeQuery(_ text: String, polish: String, near: CLLocationCoordinate2D?) async -> String? {
-        guard ClaudeAPI.isAvailable,
+        guard ClaudeAPI.isAvailable, PrivacySettings.isEnabled(.cloudVoice),
               let command = try? await askClaude(text, polish: polish, savedPlaces: [], navigating: false, near: near),
               command.action == .navigate,
               let destination = command.destination?.trimmingCharacters(in: .whitespaces),
@@ -284,6 +286,10 @@ enum CommandParser {
         if has(["стоп", "закончи навигацию", "отмени маршрут", "отмена маршрута", "заверши маршрут"]) {
             return VoiceCommand(action: .stopNavigation, reply: "Навигация закончена")
         }
+        // «Построй маршрут на …» — в поиск идёт только название места.
+        if let destination = RouteTrigger.destination(in: text) {
+            return VoiceCommand(action: .navigate, destination: destination, reply: "Ищу «\(destination)»")
+        }
         return VoiceCommand(action: .navigate, destination: text, reply: "Ищу «\(text)»")
     }
 }
@@ -300,7 +306,12 @@ final class VoiceCommander: ObservableObject {
         case thinking(String)
     }
 
-    @Published private(set) var phase: Phase = .idle
+    @Published private(set) var phase: Phase = .idle {
+        didSet {
+            // Lab: команда договорена и выполнена — возвращаем то, что звучало до неё (гид, видео).
+            if phase == .idle, oldValue != .idle { AudioCoordinator.shared.ended(.voice) }
+        }
+    }
     @Published private(set) var message: String?
     @Published private(set) var isError = false
 
@@ -323,10 +334,20 @@ final class VoiceCommander: ObservableObject {
 
     /// Начать слушать; `delay` — дать приложению открыться, если запуск из Siri или кнопки действия.
     func listen(after delay: TimeInterval = 0) {
+        // Обычная кнопка микрофона: без ожидания команды — разбирается любая фраза.
+        if routeListeningUntil != nil, voice.isListening { voice.stop() }
+        routeListeningUntil = nil
+        voice.trigger = nil
+        voice.onIgnored = nil
         guard !voice.isListening else { return }
-        // Микрофон важнее: прерываем ответ или рассказ.
-        Speaker.shared.stop()
-        TourGuide.shared.stop()
+        // Микрофон важнее: в Lab рассказ и видео ставятся на паузу и потом продолжаются,
+        // в рабочей версии — прерываются, как раньше.
+        if AudioCoordinator.shared.isActive {
+            AudioCoordinator.shared.began(.voice)
+        } else {
+            Speaker.shared.stop()
+            TourGuide.shared.stop()
+        }
         Task {
             if delay > 0 { try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000)) }
             show(nil)
@@ -344,8 +365,84 @@ final class VoiceCommander: ObservableObject {
     }
 
     func stop() {
+        routeListeningUntil = nil
+        voice.trigger = nil
+        voice.onIgnored = nil
         voice.stop()
         if phase == .listening { phase = .idle }
+    }
+
+    // MARK: Экран «Куда едем»: «Построй маршрут на …»
+
+    /// До какого времени экран «Куда едем» слушает команду; nil — не слушает.
+    @Published private(set) var routeListeningUntil: Date?
+
+    /// Слушать команду «Построй маршрут на …» (владелец, 19.12.2026): фразы без неё отбрасываются на телефоне,
+    /// в облако уходит только фраза с командой. Слушает до `seconds` секунд, фраза за фразой.
+    func startRouteListening(seconds: TimeInterval = 90) {
+        guard UserDefaults.standard.object(forKey: Self.autoRouteKey) as? Bool ?? true else { return }
+        guard AppRouter.shared.navTarget == nil else { return }
+        routeListeningUntil = Date().addingTimeInterval(seconds)
+        listenForRoute()
+    }
+
+    func stopRouteListening() {
+        guard routeListeningUntil != nil else { return }
+        stop()
+    }
+
+    static let autoRouteKey = "voice.autoRoute"
+
+    private func listenForRoute() {
+        guard let until = routeListeningUntil, Date() < until, AppRouter.shared.navTarget == nil else {
+            routeListeningUntil = nil
+            voice.trigger = nil
+            voice.onIgnored = nil
+            if phase == .listening { phase = .idle }
+            return
+        }
+        guard !voice.isListening, !voice.isRecognizing else { return }
+        voice.trigger = { RouteTrigger.isCommand($0) }
+        voice.onIgnored = { [weak self] in
+            // Не команда или тишина — слушаем дальше, пока не истекло время.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { self?.listenForRoute() }
+        }
+        phase = .listening
+        voice.start(hints: placeNames()) { [weak self] text in
+            Task { @MainActor in
+                guard let self else { return }
+                self.routeListeningUntil = nil
+                self.voice.trigger = nil
+                self.voice.onIgnored = nil
+                await self.handle(text, polish: self.voice.polishTranscript)
+            }
+        }
+        // Нет доступа к микрофону — не крутимся впустую.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+            guard let self, self.routeListeningUntil != nil, !self.voice.isListening, !self.voice.isRecognizing,
+                  self.voice.problem != nil else { return }
+            self.routeListeningUntil = nil
+            self.phase = .idle
+            self.show(self.voice.problem, error: true)
+        }
+    }
+
+    /// Один ответ «да / нет» (вопрос «Сохранить ли новое место назначения?»); тишина — ответа нет.
+    func askYesNo(_ done: @escaping (Bool?) -> Void) {
+        guard !voice.isListening, !voice.isRecognizing else { return done(nil) }
+        voice.trigger = nil
+        voice.onIgnored = nil
+        phase = .listening
+        voice.start { [weak self] text in
+            Task { @MainActor in
+                self?.phase = .idle
+                done(YesNo.parse(text))
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in
+            guard let self, !self.voice.isListening, self.phase == .listening else { return }
+            self.phase = .idle
+        }
     }
 
     func toggle() { voice.isListening ? stop() : listen() }
@@ -353,6 +450,12 @@ final class VoiceCommander: ObservableObject {
     // MARK: Выполнение
 
     private func handle(_ text: String, polish: String) async {
+        // Lab: повседневные команды приборов — сразу на телефоне, без сети и Claude (C2).
+        if AppVariant.newInterface, let intent = DashboardIntent.parse(text) {
+            DashboardControl.apply(intent)
+            phase = .idle
+            return show(intent.reply)
+        }
         phase = .thinking(text)
         let router = AppRouter.shared
         // Разговор старше десяти минут — начинаем заново.

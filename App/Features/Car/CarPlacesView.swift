@@ -15,6 +15,11 @@ struct CarPlacesView: View {
     @State private var editing: SavedPlace?
     @State private var resolving = false
     @StateObject private var voice = VoiceSearch()
+    @ObservedObject private var commander = VoiceCommander.shared
+    @ObservedObject private var commandVoice = VoiceCommander.shared.voice
+    @ObservedObject private var router = AppRouter.shared
+    @Environment(\.scenePhase) private var scenePhase
+    @AppStorage(VoiceCommander.autoRouteKey) private var autoRoute = true
 
     /// Найденное место, ещё не сохранённое.
     struct FoundPlace: Identifiable {
@@ -39,16 +44,19 @@ struct CarPlacesView: View {
             if isSearching {
                 searchResults
             } else {
+                if AppVariant.newInterface { routeVoiceSection }
+                if AppVariant.newInterface { pinnedSection }
                 mapSection
                 parkingSection
                 placesSection
             }
         }
-        .navigationTitle("Места")
+        .navigationTitle(AppVariant.newInterface ? "Куда едем" : "Места")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
+                    commander.stopRouteListening()
                     if voice.isListening {
                         voice.stop()
                     } else {
@@ -78,8 +86,21 @@ struct CarPlacesView: View {
         .onAppear {
             service.startMonitoring()
             search.focus(on: service.liveCoordinate)
+            startRouteVoice()
         }
-        .onDisappear { service.stopMonitoring() }
+        .onDisappear {
+            service.stopMonitoring()
+            commander.stopRouteListening()
+        }
+        .onChange(of: router.selectedTab) { _, tab in
+            if tab == .go { startRouteVoice() } else { commander.stopRouteListening() }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { startRouteVoice() } else { commander.stopRouteListening() }
+        }
+        .onChange(of: router.navTarget?.id) { _, id in
+            if id != nil { commander.stopRouteListening() }
+        }
         .onChange(of: service.liveCoordinate?.latitude) { _, _ in search.focus(on: service.liveCoordinate) }
         .sheet(item: $found) { place in
             FoundPlaceSheet(place: place, navigate: { navigate(name: place.name, lat: place.lat, lon: place.lon) }) { name, category in
@@ -92,6 +113,52 @@ struct CarPlacesView: View {
         .sheet(item: $editing) { place in
             EditPlaceSheet(place: place)
                 .presentationDetents([.medium])
+        }
+    }
+
+    // MARK: - Голос: «Построй маршрут на …»
+
+    /// Экран «Куда едем» сам слушает команду, пока он открыт (до полутора минут).
+    private func startRouteVoice() {
+        guard AppVariant.newInterface, autoRoute, router.selectedTab == .go, router.navTarget == nil,
+              scenePhase == .active, !voice.isListening else { return }
+        commander.startRouteListening()
+    }
+
+    @ViewBuilder
+    private var routeVoiceSection: some View {
+        Section {
+            HStack(spacing: 12) {
+                Image(systemName: commander.routeListeningUntil != nil ? "waveform" : "mic.slash")
+                    .font(.title3)
+                    .foregroundStyle(commander.routeListeningUntil != nil ? Color.red : Color.secondary)
+                    .symbolEffect(.variableColor.iterative, isActive: commander.routeListeningUntil != nil)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(commander.routeListeningUntil != nil ? "Слушаю: «Построй маршрут на …»" : "Голос выключен")
+                        .font(.subheadline.weight(.semibold))
+                    Text(commander.routeListeningUntil != nil
+                         ? (commandVoice.transcript.isEmpty ? "Назовите сохранённое место, адрес или объект"
+                            : commandVoice.transcript)
+                         : "Нажмите, чтобы сказать «Построй маршрут на …»")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
+                Spacer(minLength: 0)
+            }
+            .contentShape(Rectangle())
+            .onTapGesture {
+                if commander.routeListeningUntil != nil {
+                    commander.stopRouteListening()
+                } else {
+                    commander.startRouteListening()
+                }
+            }
+            .accessibilityAddTraits(.isButton)
+        } footer: {
+            if !autoRoute {
+                Text("Автоматическое прослушивание выключено в «Авто → Голос».")
+            }
         }
     }
 
@@ -116,9 +183,13 @@ struct CarPlacesView: View {
                     }
                 }
             }
-            // Сохранённые места тоже ищутся по названию и адресу.
+            // Сохранённые места тоже ищутся по названию и адресу (в Lab — без учёта польских букв и ё).
             let text = search.query.lowercased()
-            ForEach(places.filter { $0.name.lowercased().contains(text) || $0.address.lowercased().contains(text) }) { place in
+            ForEach(places.filter { place in
+                AppVariant.newInterface
+                    ? TextFold.matches(place.name, query: search.query) || TextFold.matches(place.address, query: search.query)
+                    : place.name.lowercased().contains(text) || place.address.lowercased().contains(text)
+            }) { place in
                 placeRow(place)
             }
         }
@@ -182,7 +253,15 @@ struct CarPlacesView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
-                TextField("Заметка: этаж, сектор, до скольки оплачено", text: Bindable(parking).note)
+                if AppVariant.newInterface {
+                    NavigationLink {
+                        ParkingDetailView(spot: parking)
+                    } label: {
+                        Label(Self.parkingDetails(parking), systemImage: "info.circle")
+                    }
+                } else {
+                    TextField("Заметка: этаж, сектор, до скольки оплачено", text: Bindable(parking).note)
+                }
                 Button {
                     RouteLauncher.open(lat: parking.lat, lon: parking.lon, name: "Машина", walking: true)
                 } label: {
@@ -204,6 +283,56 @@ struct CarPlacesView: View {
         }
     }
 
+    /// «Этаж −2 · сектор B · оплачено до 18:00» или подсказка.
+    static func parkingDetails(_ spot: ParkingSpot) -> String {
+        var parts: [String] = []
+        if !spot.floor.isEmpty { parts.append("этаж \(spot.floor)") }
+        if !spot.sector.isEmpty { parts.append(spot.sector) }
+        if let paid = spot.paidUntil { parts.append("оплачено до \(paid.formatted(date: .omitted, time: .shortened))") }
+        if spot.photo != nil { parts.append("фото") }
+        return parts.isEmpty ? "Этаж, сектор, фото, оплата" : parts.joined(separator: " · ")
+    }
+
+    // MARK: - Закреплённые направления (Lab)
+
+    /// Домой и на работу — одной кнопкой; к машине — если парковка известна.
+    @ViewBuilder
+    private var pinnedSection: some View {
+        let home = places.first { $0.category == "home" }
+        let work = places.first { $0.category == "work" }
+        if home != nil || work != nil || parking != nil {
+            Section {
+                HStack(spacing: 10) {
+                    if let home { pinned("Домой", icon: "house.fill") { go(home) } }
+                    if let work { pinned("На работу", icon: "briefcase.fill") { go(work) } }
+                    if let parking {
+                        pinned("К машине", icon: "car.fill") {
+                            navigate(name: "Машина", lat: parking.lat, lon: parking.lon)
+                        }
+                    }
+                }
+                .buttonStyle(.borderless)
+            }
+        }
+    }
+
+    private func pinned(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 4) {
+                Image(systemName: icon).font(.title3)
+                Text(title).font(.caption.weight(.semibold)).lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, minHeight: 56)
+            .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
+        }
+        .accessibilityLabel("Поехали: \(title.lowercased())")
+    }
+
+    private func go(_ place: SavedPlace) {
+        place.lastUsed = Date()
+        navigate(name: place.name, lat: place.lat, lon: place.lon)
+    }
+
     // MARK: - Сохранённые
 
     @ViewBuilder
@@ -222,7 +351,7 @@ struct CarPlacesView: View {
                     }
             }
         } header: {
-            Text("Мои места")
+            Text(AppVariant.newInterface ? "Недавние и мои места" : "Мои места")
         } footer: {
             Text(GoogleNav.isAvailable
                  ? "Маршрут открывается во встроенном навигаторе Google: ограничение скорости на участке, ваша скорость, голосовые подсказки. Поездка пишется в журнал. Предел — \(GoogleNav.dailyLimit) маршрутов в день, сегодня построено \(GoogleNav.routesToday)."
@@ -263,7 +392,10 @@ struct CarPlacesView: View {
                 }
                 Spacer()
                 if let distance = RouteLauncher.distance(from: service.liveCoordinate, lat: place.lat, lon: place.lon) {
-                    Text(distance).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    // В Lab видно, как посчитано расстояние: по прямой, а не по дорогам.
+                    Text(AppVariant.newInterface ? "\(distance) по прямой" : distance)
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
                 }
                 Image(systemName: "arrow.triangle.turn.up.right.circle.fill")
                     .font(.title2)
@@ -275,6 +407,12 @@ struct CarPlacesView: View {
 
 /// Карточка найденного места: маршрут или сохранить.
 private struct FoundPlaceSheet: View {
+    static func shareURL(_ place: CarPlacesView.FoundPlace) -> URL {
+        var parts = URLComponents(string: "https://maps.apple.com/")!
+        parts.queryItems = [URLQueryItem(name: "ll", value: "\(place.lat),\(place.lon)"), URLQueryItem(name: "q", value: place.name)]
+        return parts.url ?? URL(string: "https://maps.apple.com/")!
+    }
+
     let place: CarPlacesView.FoundPlace
     let navigate: () -> Void
     let save: (String, String) -> Void
@@ -295,16 +433,33 @@ private struct FoundPlaceSheet: View {
                     .frame(height: 180)
                     .listRowInsets(EdgeInsets())
                     if !place.address.isEmpty { Text(place.address).font(.subheadline) }
-                    Button {
-                        navigate()
-                    } label: {
-                        Label("Маршрут", systemImage: "arrow.triangle.turn.up.right.circle.fill")
+                    if AppVariant.newInterface {
+                        Button {
+                            navigate()
+                        } label: {
+                            Label("Поехали", systemImage: "arrow.triangle.turn.up.right.circle.fill")
+                                .font(.headline)
+                                .frame(maxWidth: .infinity, minHeight: 50)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(PulseStyle.coral)
+                        .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
+                        ShareLink(item: Self.shareURL(place)) {
+                            Label("Поделиться", systemImage: "square.and.arrow.up")
+                        }
+                    } else {
+                        Button {
+                            navigate()
+                        } label: {
+                            Label("Маршрут", systemImage: "arrow.triangle.turn.up.right.circle.fill")
+                        }
                     }
                     if GoogleNav.isAvailable {
                         Button {
                             RouteLauncher.open(lat: place.lat, lon: place.lon, name: place.name)
                         } label: {
-                            Label("Открыть в Google Maps", systemImage: "arrow.up.forward.app")
+                            Label(AppVariant.newInterface ? "Открыть во внешних картах" : "Открыть в Google Maps",
+                                  systemImage: "arrow.up.forward.app")
                         }
                     }
                 }

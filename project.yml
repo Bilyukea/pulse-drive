@@ -12,7 +12,7 @@ packages:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "1.7.0"
+    MARKETING_VERSION: "2.0.0"
     CURRENT_PROJECT_VERSION: "1"
     CODE_SIGN_STYLE: Automatic
     DEVELOPMENT_TEAM: 58LW6TK43C
@@ -58,3 +58,102 @@ targets:
       - package: GoogleNavigation
         product: GoogleNavigation
     scheme: {}
+
+  # Pulse Drive Lab — экспериментальная сборка (ветка feature/pulse-drive-lab).
+  # Отдельный Bundle ID и своё хранилище на iPhone; рабочая цель PulseDrive выше не меняется.
+  # Настройки рабочей цели не вынесены в шаблон намеренно, чтобы её описание осталось байт-в-байт прежним
+  # (см. docs/lab/DECISIONS.md, решение 3).
+  PulseDriveLab:
+    type: application
+    platform: iOS
+    sources:
+      - path: App
+      - path: Shared
+      - path: LabResources
+    info:
+      path: Config/Lab-Info.plist
+      properties:
+        CFBundleDisplayName: Pulse Drive Lab
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UILaunchScreen: {}
+        ITSAppUsesNonExemptEncryption: false
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+        UIBackgroundModes:
+          - bluetooth-central
+          - location
+          - audio
+        GMSApiKey: $(GOOGLE_MAPS_API_KEY)
+        # Ключ Claude — из секретной переменной рабочего процесса Xcode Cloud (решение владельца, DECISIONS.md, 11).
+        AnthropicApiKey: $(ANTHROPIC_API_KEY)
+        # Облачный голос и распознавание (Lab): ключи из секретов Xcode Cloud; можно не задавать —
+        # тогда ключ вводится в приложении («Авто → Голос») и хранится в Keychain телефона.
+        GoogleCloudApiKey: $(GOOGLE_CLOUD_API_KEY)
+        OpenAIApiKey: $(OPENAI_API_KEY)
+        # Коммит сборки — подставляет ci_scripts/ci_post_clone.sh в Xcode Cloud.
+        PDGitCommit: $(PD_GIT_COMMIT)
+        NSBluetoothAlwaysUsageDescription: Bluetooth нужен, чтобы получать данные поездки с адаптера OBD2 в машине.
+        NSLocationWhenInUseUsageDescription: Геопозиция нужна, чтобы записывать маршрут поездки, искать места рядом и запоминать, где оставлена машина.
+        NSLocationAlwaysAndWhenInUseUsageDescription: Доступ «Всегда» нужен, чтобы маршрут поездки записывался сам, когда приложение закрыто.
+        NSMicrophoneUsageDescription: Микрофон нужен для голосового поиска места и маршрута.
+        NSSpeechRecognitionUsageDescription: Распознавание речи на телефоне превращает сказанную команду — куда ехать, что включить — в действие.
+        LSApplicationQueriesSchemes:
+          - comgooglemaps
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: pl.bilyukea.pulsedrive.lab
+        PRODUCT_NAME: PulseDriveLab
+        MARKETING_VERSION: "0.7.0"
+        TARGETED_DEVICE_FAMILY: "1"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIconLab
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) LAB
+    dependencies:
+      - package: GoogleNavigation
+        product: GoogleNavigation
+    scheme: {}
+
+  # Интеграционные тесты Lab на симуляторе iOS: база SwiftData (запись, восстановление, миграция со схемы 1.7)
+  # и очередь поездок. Без приложения-хозяина: компилируют Shared/ и LabTests/. В рабочую сборку не входят.
+  PulseDriveLabTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: Shared
+      - path: LabTests
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: pl.bilyukea.pulsedrive.lab.tests
+        GENERATE_INFOPLIST_FILE: YES
+        TARGETED_DEVICE_FAMILY: "1"
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) LAB
+
+  # Снимки экранов Lab на симуляторе (приёмка этапа C): запускает приложение Lab с искусственными данными.
+  PulseDriveLabUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: LabUITests
+    dependencies:
+      - target: PulseDriveLab
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: pl.bilyukea.pulsedrive.lab.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        TARGETED_DEVICE_FAMILY: "1"
+        TEST_TARGET_NAME: PulseDriveLab
+
+schemes:
+  PulseDriveLabTests:
+    build:
+      targets:
+        PulseDriveLabTests: [test]
+    test:
+      targets: [PulseDriveLabTests]
+  PulseDriveLabScreenshots:
+    build:
+      targets:
+        PulseDriveLab: all
+        PulseDriveLabUITests: [test]
+    test:
+      targets: [PulseDriveLabUITests]

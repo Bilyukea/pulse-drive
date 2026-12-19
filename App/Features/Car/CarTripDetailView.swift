@@ -9,8 +9,32 @@ struct CarTripDetailView: View {
     @Environment(\.modelContext) private var context
     @Environment(\.dismiss) private var dismiss
     @AppStorage(CarPrefs.fuelFactor) private var fuelFactor = 1.0
+    @ObservedObject private var speeding = SpeedingStore.shared
+    @State private var exportFile: ExportFile?
 
     private var correction: Double { fuelFactor > 0 ? fuelFactor : 1 }
+
+    /// Качество данных поездки (D): сколько пути по адаптеру, сколько по GPS, где измерялся расход.
+    @ViewBuilder
+    private var qualitySection: some View {
+        Section {
+            if let coverage = TripQuality.coverage(trip.segments) {
+                LabeledContent("По адаптеру", value: "\(Int((coverage.obd * 100).rounded())) %")
+                LabeledContent("По GPS", value: "\(Int((coverage.gps * 100).rounded())) %")
+                LabeledContent("Расход измерен", value: "на \(Int((coverage.fuel * 100).rounded())) % пути")
+            } else {
+                Text("Поездка записана до появления участков — источник пробега: \(trip.distanceObdKm > 0 ? "адаптер" : "GPS").")
+                    .font(.footnote)
+            }
+            if trip.fuelPrice == nil, trip.fuelLiters != nil {
+                Text("Цены топлива на день поездки нет — стоимость оценена по текущей цене.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+        } header: {
+            Text("Качество данных")
+        }
+    }
 
     var body: some View {
         let speeds = trip.speeds
@@ -95,11 +119,22 @@ struct CarTripDetailView: View {
                     if let coolant = trip.coolantC {
                         LabeledContent("Охлаждающая жидкость", value: "\(Int(coolant.rounded())) °C")
                     }
+                    if AppVariant.newInterface,
+                       let cost = TripQuality.cost(fuelLiters: trip.fuelLiters, factor: correction, priceAtTrip: trip.fuelPrice,
+                                                   currentPrice: UserDefaults.standard.double(forKey: CarPrefs.fuelPrice)) {
+                        LabeledContent(cost.byCurrentPrice ? "Стоимость (по текущей цене)" : "Стоимость",
+                                       value: "≈\(cost.value.short) zł")
+                    }
                 } header: {
                     Text("Топливо и двигатель")
                 } footer: {
                     Text("Расход — оценка по датчику расхода воздуха, не замер. Уточняется по заправкам в настройках машины.")
                 }
+            }
+
+            if AppVariant.newInterface {
+                qualitySection
+                SpeedingSection(uid: trip.uid, track: trip.track, start: trip.start, end: trip.end)
             }
 
             Section("Заметка") {
@@ -115,5 +150,78 @@ struct CarTripDetailView: View {
         }
         .navigationTitle(trip.start.formatted(.dateTime.day().month(.wide)))
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    exportFile = DetailedExport.make([trip], correction: correction).map(ExportFile.init)
+                } label: {
+                    Image(systemName: "square.and.arrow.up")
+                }
+                .accessibilityLabel("Подробная выгрузка поездки")
+            }
+        }
+        .sheet(item: $exportFile) { file in ShareSheet(items: [file.url]) }
+    }
+}
+
+/// Превышения скорости в поездке: ограничения OpenStreetMap по треку и отметки Google во время навигации.
+struct SpeedingSection: View {
+    let uid: String
+    let track: [TripPoint]
+    let start: Date
+    let end: Date
+    @ObservedObject private var store = SpeedingStore.shared
+
+    var body: some View {
+        Section {
+            if let stats = store.results[uid] {
+                if stats.knownKm < 0.1 {
+                    Text("На дорогах этой поездки ограничения в OpenStreetMap не указаны.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                } else {
+                    LabeledContent("С превышением") {
+                        Text("\(SpeedingText.percent(stats.overShare)) пути · \(CarFormat.duration(stats.overSeconds))")
+                            .foregroundStyle(SpeedingText.color(stats.overShare))
+                    }
+                    LabeledContent("Больше чем на 10 / 20 км/ч",
+                                   value: "\(CarFormat.km(stats.over10Km)) / \(CarFormat.km(stats.over20Km))")
+                    if stats.maxExcess > SpeedLimits.tolerance, let limit = stats.maxLimit {
+                        LabeledContent("Наибольшее", value: "+\(Int(stats.maxExcess.rounded())) км/ч при \(Int(limit)) км/ч"
+                                       + (stats.maxAtSecond.map { " · на \(CarFormat.duration($0))" } ?? ""))
+                    }
+                    Text("Ограничение известно на \(SpeedingText.percent(stats.coverage)) пути"
+                         + (stats.implicitKm > 0.1 ? ", из них \(CarFormat.km(stats.implicitKm)) — по общему правилу" : "")
+                         + ". Превышение меньше 5 км/ч не считается.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            } else if store.busy.contains(uid) {
+                HStack { ProgressView(); Text("Узнаю ограничения на дорогах…").foregroundStyle(.secondary) }
+            } else if !PrivacySettings.isEnabled(.speedLimits) {
+                Text("Выключено в «Авто → Конфиденциальность».").font(.footnote).foregroundStyle(.secondary)
+            } else {
+                Button("Посчитать превышения") { Task { await store.analyze(uid: uid, track: track) } }
+                    .disabled(track.count < 2)
+                if let problem = store.problem { Text(problem).font(.footnote).foregroundStyle(.orange) }
+            }
+            let marks = store.googleMarks(from: start, to: end)
+            if !marks.isEmpty, let worst = marks.map(\.percent).max() {
+                LabeledContent("Google в навигации", value: "\(marks.count) отметок, до +\(Int(worst.rounded())) %")
+            }
+        } header: {
+            Text("Превышения скорости")
+        } footer: {
+            Text("Ограничения — из OpenStreetMap: они бывают неполными, временных знаков там нет. Это оценка манеры езды, не протокол.")
+        }
+        .task {
+            if store.results[uid] == nil { await store.analyze(uid: uid, track: track) }
+        }
+    }
+}
+
+enum SpeedingText {
+    static func percent(_ share: Double) -> String { "\(Int((share * 100).rounded())) %" }
+
+    static func color(_ share: Double) -> Color {
+        share > 0.2 ? .red : (share > 0.05 ? .orange : .primary)
     }
 }

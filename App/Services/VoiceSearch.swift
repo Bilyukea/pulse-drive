@@ -7,7 +7,15 @@ import SwiftData
 /// Общий маршрутизатор приложения: навигатор открывается поверх любого экрана — из «Мест» и из Siri.
 final class AppRouter: ObservableObject {
     static let shared = AppRouter()
-    @Published var navTarget: NavTarget?
+    /// Выбранная вкладка: приложение открывается на «Куда едем» (владелец, 19.12.2026).
+    @Published var selectedTab: MainTab = .go
+    /// Приехали в место, которого нет среди сохранённых, — спросить, сохранить ли его.
+    @Published var arrivalToSave: NavTarget?
+    @Published var navTarget: NavTarget? {
+        didSet { if navTarget == nil { lastDestination = nil } }
+    }
+    /// Куда ведёт навигатор сейчас (с учётом перестроений) — чтобы повторное «Поехали» не строило маршрут заново.
+    private var lastDestination: (lat: Double, lon: Double)?
     /// Новая цель, пока навигатор уже открыт: он перестраивает маршрут, не закрываясь.
     @Published var rerouteTarget: NavTarget?
     /// Голосовая просьба открыть или закрыть видео в навигаторе.
@@ -23,6 +31,14 @@ final class AppRouter: ObservableObject {
     func navigate(name: String, lat: Double, lon: Double) {
         if GoogleNav.isAvailable {
             let target = NavTarget(name: name, lat: lat, lon: lon)
+            // Lab (D, квоты): повторное «Поехали» туда же, пока навигатор уже ведёт, — не новый маршрут.
+            if AppVariant.newInterface, navTarget != nil,
+               let current = lastDestination ?? navTarget.map({ ($0.lat, $0.lon) }),
+               RouteQuotaLog.isSameDestination(current, (lat, lon)) {
+                navMinimized = false
+                return
+            }
+            lastDestination = (lat, lon)
             if navTarget != nil {
                 rerouteTarget = target
             } else {
@@ -34,6 +50,11 @@ final class AppRouter: ObservableObject {
             RouteLauncher.open(lat: lat, lon: lon, name: name)
         }
     }
+}
+
+/// Вкладки нового интерфейса Lab (этапы C, D).
+enum MainTab: Hashable {
+    case go, trip, history, map, auto, lab
 }
 
 /// Распознавание голоса: одна фраза — пункт назначения.
@@ -48,6 +69,18 @@ final class VoiceSearch: NSObject, ObservableObject {
     /// Та же фраза глазами польского распознавателя; пусто, если он недоступен.
     private(set) var polishTranscript = ""
     @Published private(set) var problem: String?
+    /// Фраза записана и отправлена в облачное распознавание (Lab), ждём ответ.
+    @Published private(set) var isRecognizing = false
+    /// Чем распознана последняя фраза: «Google Cloud», «OpenAI» или «Apple».
+    private(set) var lastEngine = "Apple"
+    /// Последняя ошибка облачного распознавания (для экрана «Голос»).
+    private(set) var cloudProblem: String?
+    /// Запись фразы для облачного распознавания; nil — облако не используется.
+    private var recorder: CommandAudioRecorder?
+    /// Ожидание команды («Построй маршрут на …»): фраза без неё отбрасывается без облака и без ответа,
+    /// вместо этого вызывается `onIgnored` (и при тишине тоже).
+    var trigger: ((String) -> Bool)?
+    var onIgnored: (() -> Void)?
 
     private let engine = AVAudioEngine()
     private var request: SFSpeechAudioBufferRecognitionRequest?
@@ -66,7 +99,7 @@ final class VoiceSearch: NSObject, ObservableObject {
 
     /// Слушать фразу; `done` получает распознанный текст после паузы в речи.
     func start(hints: [String] = [], done: @escaping (String) -> Void) {
-        guard !isListening else { return }
+        guard !isListening, !isRecognizing else { return }
         self.hints = hints
         onFinish = done
         problem = nil
@@ -106,6 +139,8 @@ final class VoiceSearch: NSObject, ObservableObject {
         }
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.shouldReportPartialResults = true
+        // Облачный разбор выключен — речь распознаётся на iPhone (если он умеет для этого языка).
+        if !PrivacySettings.isEnabled(.cloudVoice) { request.requiresOnDeviceRecognition = true }
         // Распознавание на устройстве обрывало фразу на первой короткой паузе («isFinal» через секунду),
         // поэтому iOS сама выбирает: серверы Apple при связи, модель телефона без неё.
         request.taskHint = .search
@@ -116,6 +151,7 @@ final class VoiceSearch: NSObject, ObservableObject {
         if let polishRecognizer, polishRecognizer.isAvailable {
             let second = SFSpeechAudioBufferRecognitionRequest()
             second.shouldReportPartialResults = true
+            if !PrivacySettings.isEnabled(.cloudVoice) { second.requiresOnDeviceRecognition = true }
             second.taskHint = .search
             second.contextualStrings = hints
             polish = second
@@ -123,10 +159,15 @@ final class VoiceSearch: NSObject, ObservableObject {
         polishRequest = polish
         let input = engine.inputNode
         let format = input.outputFormat(forBus: 0)
+        // Lab: та же фраза пишется для облачного распознавания (Google или OpenAI); Apple остаётся для
+        // живого текста на экране и для определения конца фразы.
+        let recorder = VoiceSettings.cloudRecognitionReady ? CommandAudioRecorder(input: format) : nil
+        self.recorder = recorder
         input.removeTap(onBus: 0)
         input.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
             request.append(buffer)
             polish?.append(buffer)
+            recorder?.append(buffer)
         }
         engine.prepare()
         do {
@@ -201,7 +242,63 @@ final class VoiceSearch: NSObject, ObservableObject {
         let text = transcript.trimmingCharacters(in: .whitespaces)
         let callback = onFinish
         onFinish = nil
+        let audio = recorder?.audio ?? Data()
+        recorder = nil
+        lastEngine = "Apple"
+        if let trigger, !(trigger(text) || trigger(polishTranscript)) {
+            onIgnored?()
+            return
+        }
+        // Меньше полусекунды звука или ни один распознаватель ничего не услышал — нечего отправлять.
+        let heard = !text.isEmpty || !polishTranscript.isEmpty
+        if let callback, heard, audio.count > CommandAudioRecorder.sampleRate {
+            let provider = VoiceSettings.recognition
+            let hints = self.hints
+            isRecognizing = true
+            Task { @MainActor in
+                let cloud = await Self.cloudTranscript(audio, hints: hints, provider: provider)
+                self.isRecognizing = false
+                switch cloud {
+                case .success(let better):
+                    self.cloudProblem = nil
+                    self.lastEngine = provider.title
+                    self.transcript = better
+                    // Облако уже слушало и по-польски — польская расшифровка Apple только сбила бы.
+                    self.polishTranscript = ""
+                    callback(better)
+                case .failure(let error):
+                    // «Пустой ответ» — просто тишина, это не ошибка сервиса.
+                    if (error as? CloudVoiceError) != .empty {
+                        self.cloudProblem = "\(provider.title): \(error.localizedDescription)"
+                    }
+                    if !text.isEmpty { callback(text) }
+                }
+            }
+            return
+        }
         if !text.isEmpty { callback?(text) }
+    }
+
+    /// Облачное распознавание не дольше 4 секунд; дольше — остаётся расшифровка Apple.
+    private static func cloudTranscript(_ audio: Data, hints: [String],
+                                        provider: RecognitionProvider) async -> Result<String, Error> {
+        await withTaskGroup(of: Result<String, Error>.self) { group in
+            group.addTask {
+                do {
+                    return .success(try await CloudVoice.transcribe(pcm16: audio, sampleRate: CommandAudioRecorder.sampleRate,
+                                                                    hints: hints, provider: provider))
+                } catch {
+                    return .failure(error)
+                }
+            }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: 4_000_000_000)
+                return .failure(CloudVoiceError.server("нет ответа за 4 секунды"))
+            }
+            let first = await group.next() ?? .failure(CloudVoiceError.empty)
+            group.cancelAll()
+            return first
+        }
     }
 }
 

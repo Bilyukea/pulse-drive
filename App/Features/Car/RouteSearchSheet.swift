@@ -151,17 +151,19 @@ struct RouteSearchSheet: View {
         // Точки маршрута для оценки, далеко ли место от пути (не больше ~400 точек).
         let step = max(1, routePath.count / 400)
         let route = stride(from: 0, to: routePath.count, by: step).map { routePath[$0] }
-        let found = items.prefix(15).map { item -> RouteSearchResult in
-            let place = item.placemark.coordinate
-            let fromCar = near.map { Self.meters($0, place) } ?? 0
-            let off = route.isEmpty ? nil : route.map { Self.meters($0, place) }.min()
-            let address = [item.placemark.thoroughfare, item.placemark.subThoroughfare, item.placemark.locality]
-                .compactMap { $0 }.joined(separator: " ")
-            return RouteSearchResult(name: item.name ?? text, address: address, lat: place.latitude,
-                                     lon: place.longitude, fromCar: fromCar, offRoute: off)
+        var found: [RouteSearchResult] = []
+        for item in items.prefix(15) {
+            let place: CLLocationCoordinate2D = item.placemark.coordinate
+            let fromCar: Double = near.map { Self.meters($0, place) } ?? 0
+            let off: Double? = route.isEmpty ? nil : route.map { Self.meters($0, place) }.min()
+            let parts: [String?] = [item.placemark.thoroughfare, item.placemark.subThoroughfare, item.placemark.locality]
+            let address: String = parts.compactMap { $0 }.joined(separator: " ")
+            found.append(RouteSearchResult(name: item.name ?? text, address: address, lat: place.latitude,
+                                           lon: place.longitude, fromCar: fromCar, offRoute: off))
         }
         // Сначала то, что ближе к маршруту и к машине.
-        .sorted { ($0.offRoute ?? 0) + $0.fromCar * 0.3 < ($1.offRoute ?? 0) + $1.fromCar * 0.3 }
+        func rank(_ result: RouteSearchResult) -> Double { (result.offRoute ?? 0) + result.fromCar * 0.3 }
+        found.sort { rank($0) < rank($1) }
         results = Array(found.prefix(8))
         searched = true
         onResults(results)

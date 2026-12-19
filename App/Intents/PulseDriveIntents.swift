@@ -90,6 +90,8 @@ struct VoiceCommandIntent: AppIntent {
     }
 }
 
+// Фразы Siri есть и в Lab (решение владельца 20): там они звучат с именем «Pulse Drive Lab»,
+// например «Слушай Pulse Drive Lab». Если на телефоне стоят обе версии, называйте приложение полностью.
 struct PulseDriveShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
         AppShortcut(

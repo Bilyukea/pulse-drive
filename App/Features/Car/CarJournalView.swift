@@ -28,7 +28,9 @@ struct CarJournalView: View {
     @AppStorage(CarPrefs.enabled) private var enabled = false
     @AppStorage(CarPrefs.fuelFactor) private var fuelFactor = 1.0
     @State private var period = Period.week
-    @State private var exportURL: URL?
+    /// Свежая выгрузка CSV для «Поделиться»; собирается при каждом нажатии (B6).
+    @State private var exportFile: ExportFile?
+    @ObservedObject private var speedingStore = SpeedingStore.shared
 
     enum Period: String, CaseIterable, Identifiable {
         case week = "Неделя"
@@ -92,30 +94,48 @@ struct CarJournalView: View {
                 }
             }
         }
-        .navigationTitle("Журнал пробегов")
+        .navigationTitle(AppVariant.newInterface ? "История" : "Журнал пробегов")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                NavigationLink {
-                    CarSettingsView()
-                } label: {
-                    Image(systemName: "gearshape")
+                if AppVariant.newInterface {
+                    // Настройки — на вкладке «Авто», без второго такого же экрана внутри истории.
+                    Button {
+                        AppRouter.shared.selectedTab = .auto
+                    } label: {
+                        Image(systemName: "gearshape")
+                    }
+                    .accessibilityLabel("Настройки — вкладка «Авто»")
+                } else {
+                    NavigationLink {
+                        CarSettingsView()
+                    } label: {
+                        Image(systemName: "gearshape")
+                    }
                 }
             }
             ToolbarItem(placement: .topBarTrailing) {
-                if let exportURL {
-                    ShareLink(item: exportURL) { Image(systemName: "square.and.arrow.up") }
-                } else {
+                Menu {
                     Button {
-                        exportURL = CarExport.makeCSV(periodTrips, correction: correction)
+                        exportFile = CarExport.makeCSV(periodTrips, correction: correction).map(ExportFile.init)
                     } label: {
-                        Image(systemName: "tablecells")
+                        Label("Таблица CSV (поездка — строка)", systemImage: "tablecells")
                     }
-                    .disabled(periodTrips.isEmpty)
+                    Button {
+                        exportFile = DetailedExport.make(periodTrips, correction: correction).map(ExportFile.init)
+                    } label: {
+                        Label("Подробно (JSON): треки и отсчёты", systemImage: "doc.text.magnifyingglass")
+                    }
+                } label: {
+                    Image(systemName: "square.and.arrow.up")
                 }
+                .accessibilityLabel("Выгрузить поездки")
+                .disabled(periodTrips.isEmpty)
             }
         }
-        .onChange(of: period) { _, _ in exportURL = nil }
+        .sheet(item: $exportFile) { file in
+            ShareSheet(items: [file.url])
+        }
         .onAppear { service.wake() }
     }
 
@@ -124,20 +144,33 @@ struct CarJournalView: View {
     @ViewBuilder
     private var statusSection: some View {
         Section {
-            NavigationLink {
-                CarMonitorView()
-            } label: {
-                Label("Приборы и живая карта", systemImage: "gauge.with.dots.needle.67percent")
-            }
-            NavigationLink {
-                CarPlacesView()
-            } label: {
-                Label("Места, поиск и парковка", systemImage: "mappin.and.ellipse")
+            // В новом интерфейсе приборы — на вкладке «Поездка», места — на вкладке «Карта».
+            if !AppVariant.newInterface {
+                NavigationLink {
+                    CarMonitorView()
+                } label: {
+                    Label("Приборы и живая карта", systemImage: "gauge.with.dots.needle.67percent")
+                }
+                NavigationLink {
+                    CarPlacesView()
+                } label: {
+                    Label("Места, поиск и парковка", systemImage: "mappin.and.ellipse")
+                }
             }
             HStack {
                 Image(systemName: service.isRecording ? "record.circle.fill" : "car")
                     .foregroundStyle(service.isRecording ? Color.red : Color.secondary)
                 Text(link.bluetoothProblem ?? service.status).font(.subheadline)
+            }
+            // Поездки, которые ещё не записаны в журнал (B1, B2), — видно сразу, а не «тихо».
+            if let problem = service.saveProblem {
+                Label(problem, systemImage: "exclamationmark.triangle.fill")
+                    .font(.footnote)
+                    .foregroundStyle(.orange)
+            } else if service.pendingTrips > 0 {
+                Label("Ждут записи в журнал: \(service.pendingTrips)", systemImage: "tray.full")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
             }
             if service.isRecording {
                 HStack(alignment: .firstTextBaseline) {
@@ -190,6 +223,14 @@ struct CarJournalView: View {
                     LabeledContent("Средний расход, оценка", value: "≈\((liters / fuelledKm * 100).short) л/100 км")
                 }
             }
+            // Превышения за период — по поездкам, для которых ограничения уже посчитаны.
+            if AppVariant.newInterface, let speeding = speedingStore.total(uids: list.map(\.uid)), speeding.knownKm >= 1 {
+                LabeledContent("С превышением") {
+                    Text("\(SpeedingText.percent(speeding.overShare)) пути · \(CarFormat.duration(speeding.overSeconds))")
+                        .foregroundStyle(SpeedingText.color(speeding.overShare))
+                }
+                LabeledContent("Больше чем на 20 км/ч", value: CarFormat.km(speeding.over20Km))
+            }
             if let odometer = currentOdometer {
                 LabeledContent(odometer.fromCar ? "Одометр (с машины)" : "Одометр (расчётный)",
                                value: CarFormat.odometer(odometer.km))
@@ -216,33 +257,8 @@ struct CarJournalView: View {
 
     /// Склеивает две поездки в одну (например, остановку на заправке посреди дороги).
     private func merge(_ first: CarTrip, with second: CarTrip) {
-        let manual = first.distanceManualKm != nil || second.distanceManualKm != nil
-        let totalKm = first.distanceKm + second.distanceKm
-        let shift = second.start.timeIntervalSince(first.start)
-        first.track = CarTripService.thin(
-            first.track + second.track.map { TripPoint(t: $0.t + shift, lat: $0.lat, lon: $0.lon, kmh: $0.kmh) }, limit: 3000)
-        first.speeds = CarTripService.thin(
-            first.speeds + second.speeds.map { TripSpeedSample(t: $0.t + shift, kmh: $0.kmh) }, limit: 1200)
-        first.samples = CarTripService.thin(
-            first.samples + second.samples.map {
-                TripSample(t: $0.t + shift, kmh: $0.kmh, rpm: $0.rpm, lph: $0.lph, alt: $0.alt)
-            }, limit: 3600)
-        first.gpsOnly = first.gpsOnly && second.gpsOnly
-        first.distanceObdKm += second.distanceObdKm
-        first.distanceGpsKm += second.distanceGpsKm
-        if first.fuelLiters != nil || second.fuelLiters != nil {
-            first.fuelLiters = (first.fuelLiters ?? 0) + (second.fuelLiters ?? 0)
-        }
-        first.maxSpeed = max(first.maxSpeed, second.maxSpeed)
-        first.odoEndKm = second.odoEndKm
-        first.coolantC = second.coolantC ?? first.coolantC
-        first.fuelLevelEnd = second.fuelLevelEnd ?? first.fuelLevelEnd
-        first.endPlace = second.endPlace
-        first.end = second.end
-        if !second.note.isEmpty {
-            first.note = first.note.isEmpty ? second.note : first.note + "; " + second.note
-        }
-        if manual { first.distanceManualKm = totalKm }
+        // Склейка в PulseCore: участки пробега ставятся друг за другом (B3).
+        first.fill(from: first.record.merged(with: second.record))
         context.delete(second)
         try? context.save()
     }
@@ -278,6 +294,15 @@ struct CarTripRow: View {
                 if let per100 = trip.fuelPer100(factor: correction) {
                     Text("≈\(per100.short) л/100")
                 }
+                if AppVariant.newInterface {
+                    if let cost = TripQuality.cost(fuelLiters: trip.fuelLiters, factor: correction, priceAtTrip: trip.fuelPrice,
+                                                   currentPrice: UserDefaults.standard.double(forKey: CarPrefs.fuelPrice)) {
+                        Text("≈\(cost.value.short) zł\(cost.byCurrentPrice ? "*" : "")")
+                    }
+                    if let coverage = TripQuality.coverage(trip.segments), coverage.gps > 0.02 {
+                        Text("GPS \(Int((coverage.gps * 100).rounded()))%")
+                    }
+                }
                 if trip.distanceMismatch {
                     Label("адаптер и GPS расходятся", systemImage: "exclamationmark.triangle")
                         .foregroundStyle(.orange)
@@ -292,28 +317,38 @@ struct CarTripRow: View {
     }
 }
 
-/// Выгрузка журнала пробегов в CSV.
+/// Выгрузка журнала пробегов в CSV (содержимое и имя файла — PulseCore, `TripCSV`).
 enum CarExport {
-    static func makeCSV(_ trips: [CarTrip], correction: Double) -> URL? {
-        let iso = ISO8601DateFormatter()
-        iso.timeZone = .current
-        func field(_ text: String) -> String { "\"" + text.replacingOccurrences(of: "\"", with: "\"\"") + "\"" }
-        func number(_ value: Double?, _ digits: Int = 2) -> String {
-            guard let value else { return "" }
-            return String(format: "%.\(digits)f", value)
-        }
-        let header = "start,end,from,to,km,km_obd,km_gps,duration_min,avg_kmh,max_kmh,fuel_l,l_per_100km,odo_start_km,odo_end_km,note"
-        let rows = trips.sorted { $0.start < $1.start }.map { trip in
-            [iso.string(from: trip.start), iso.string(from: trip.end), field(trip.startPlace), field(trip.endPlace),
-             number(trip.distanceKm), number(trip.distanceObdKm), number(trip.distanceGpsKm),
-             number(trip.duration / 60, 0), number(trip.avgSpeed, 1), number(trip.maxSpeed, 0),
-             number(trip.fuel(factor: correction)), number(trip.fuelPer100(factor: correction), 1),
-             number(trip.odoStartKm, 0), number(trip.odoEndKm, 0), field(trip.note)].joined(separator: ",")
+    static func makeCSV(_ trips: [CarTrip], correction: Double, now: Date = Date()) -> URL? {
+        let rows = trips.map { trip in
+            TripCSV.Row(start: trip.start, end: trip.end, from: trip.startPlace, to: trip.endPlace,
+                        km: trip.distanceKm, kmObd: trip.distanceObdKm, kmGps: trip.distanceGpsKm,
+                        durationMinutes: trip.duration / 60, avgKmh: trip.avgSpeed, maxKmh: trip.maxSpeed,
+                        fuelLiters: trip.fuel(factor: correction), litersPer100: trip.fuelPer100(factor: correction),
+                        odoStartKm: trip.odoStartKm, odoEndKm: trip.odoEndKm, note: trip.note)
         }
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("PulseDrive", isDirectory: true)
+        // Прошлые выгрузки больше не нужны: в «Поделиться» уходит только свежая.
+        try? FileManager.default.removeItem(at: folder)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let url = folder.appendingPathComponent("trips.csv")
-        let text = ([header] + rows).joined(separator: "\n")
-        return (try? text.write(to: url, atomically: true, encoding: .utf8)) != nil ? url : nil
+        let url = folder.appendingPathComponent(TripCSV.fileName(at: now))
+        return (try? TripCSV.data(rows).write(to: url, options: .atomic)) != nil ? url : nil
     }
+}
+
+/// Файл для «Поделиться».
+struct ExportFile: Identifiable {
+    let url: URL
+    var id: URL { url }
+}
+
+/// Системное окно «Поделиться» для файла, собранного прямо перед показом.
+struct ShareSheet: UIViewControllerRepresentable {
+    let items: [Any]
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: items, applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }
