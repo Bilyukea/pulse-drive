@@ -42,11 +42,14 @@ struct TripHomeView: View {
                 summaryPending: service.lastSummary?.isPending(now: now, dismissedID: dismissedSummary) ?? false)
             ScrollView {
                 VStack(spacing: 14) {
+                    modePicker
                     statusLine(snapshot: snapshot, now: now)
                     switch screen {
                     case .parked: parked
                     case .driving: driving(speed: speed, now: now)
-                    case .navigation: navigation(speed: speed)
+                    case .navigation:
+                        navigation(speed: speed)
+                        driving(speed: speed, now: now)
                     case .summary: summary
                     }
                 }
@@ -63,6 +66,7 @@ struct TripHomeView: View {
         .onAppear {
             service.startMonitoring()
             service.wake()
+            FuelStore.shared.recompute()
             #if LAB
             if let state = LabScreenshot.state {
                 LabScreenshot.seed(into: context)
@@ -76,6 +80,28 @@ struct TripHomeView: View {
             Button("Закончить и сохранить") { service.stopTrip() }
         }
         .navigationDestination(item: $openedTrip) { CarTripDetailView(trip: $0) }
+    }
+
+    // MARK: - Трек и навигация — один раздел
+
+    /// «Трек / Навигация»: переключение в любой момент. Маршрут при этом не сбрасывается — навигатор просто
+    /// сворачивается или разворачивается; без маршрута «Навигация» ведёт к выбору места.
+    private var modePicker: some View {
+        Picker("Режим", selection: Binding(
+            get: { 0 },
+            set: { value in
+                guard value == 1 else { return }
+                if router.navTarget != nil {
+                    router.navMinimized = false
+                } else {
+                    router.selectedTab = .go
+                }
+            })) {
+            Label("Трек", systemImage: "point.topleft.down.to.point.bottomright.curvepath").tag(0)
+            Label("Навигация", systemImage: "location.north.line.fill").tag(1)
+        }
+        .pickerStyle(.segmented)
+        .accessibilityIdentifier("trip.mode")
     }
 
     // MARK: - Статус данных
@@ -113,6 +139,10 @@ struct TripHomeView: View {
                     .foregroundStyle(autoRecord ? Color.secondary : Color.orange)
             }
         }
+        NavigationLink { FuelView() } label: {
+            card { FuelHomeCard() }
+        }
+        .buttonStyle(.plain)
         if batteryOnHome {
             NavigationLink { BatteryView() } label: {
                 card { BatteryHomeCard() }
@@ -158,7 +188,7 @@ struct TripHomeView: View {
             .buttonStyle(.plain)
         }
         VStack(spacing: 10) {
-            primaryButton("Куда едем", icon: "magnifyingglass") { router.selectedTab = .map }
+            primaryButton("Куда едем", icon: "magnifyingglass") { router.selectedTab = .go }
             HStack(spacing: 10) {
                 secondaryButton("К машине", icon: "car.fill") { goToCar() }
                     .disabled(parkings.isEmpty)
@@ -197,7 +227,9 @@ struct TripHomeView: View {
             secondaryButton(voice.isListening ? "Слушаю…" : "Голос", icon: voice.isListening ? "waveform" : "mic.fill") {
                 voice.toggle()
             }
-            secondaryButton("Маршрут", icon: "arrow.triangle.turn.up.right.diamond") { router.selectedTab = .map }
+            if router.navTarget == nil {
+                secondaryButton("Маршрут", icon: "arrow.triangle.turn.up.right.diamond") { router.selectedTab = .go }
+            }
         }
         if service.isRecording {
             Button(role: .destructive) { confirmStop = true } label: {
@@ -231,11 +263,6 @@ struct TripHomeView: View {
             }
         }
         primaryButton("Открыть навигатор", icon: "map") { router.navMinimized = false }
-        if let speed {
-            Text("\(Int(speed.kmh.rounded())) км/ч · \(speed.source.rawValue)")
-                .font(.headline.monospacedDigit())
-                .frame(maxWidth: .infinity)
-        }
     }
 
     // MARK: - Завершение

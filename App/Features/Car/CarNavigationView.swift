@@ -490,6 +490,8 @@ final class NavigationModel: NSObject, ObservableObject, GMSNavigatorListener, G
         step = nil
         nextStep = nil
         navigator.isGuidanceActive = false
+        // Места нет среди сохранённых — спросить, сохранить ли (владелец, 19.12.2026).
+        ArrivalPrompt.check(target)
     }
 
     func navigator(_ navigator: GMSNavigator, didUpdateRemainingTime time: TimeInterval) {
@@ -507,6 +509,8 @@ final class NavigationModel: NSObject, ObservableObject, GMSNavigatorListener, G
 
     func navigator(_ navigator: GMSNavigator, didUpdateSpeedingPercentage percentageAboveLimit: CGFloat) {
         speedingPercent = percentageAboveLimit > 0 ? Double(percentageAboveLimit) : nil
+        // Журнал превышений по данным Google — для статистики поездки.
+        SpeedingStore.shared.recordGoogle(percent: Double(percentageAboveLimit))
     }
 
     /// Пошаговые данные маршрута — из них рисуется наша шапка.
@@ -1153,18 +1157,20 @@ struct CarNavigationView: View {
             HStack(spacing: 8) {
                 elevationSummary
                 Spacer(minLength: 0)
-                // Свернуть: маршрут и подсказки продолжаются, а на экране — вкладки приложения.
+                // «Трек»: маршрут и подсказки продолжаются, а на экране — вкладка «Поездка» с треком.
                 Button {
                     hidePanel()
                     router.navMinimized = true
+                    router.selectedTab = .trip
                 } label: {
-                    Image(systemName: "chevron.down")
-                        .font(.headline)
-                        .frame(width: 46, height: 46)
-                        .background(Color(.secondarySystemBackground), in: Circle())
+                    Label("Трек", systemImage: "point.topleft.down.to.point.bottomright.curvepath")
+                        .font(.subheadline.weight(.semibold))
+                        .padding(.horizontal, 14)
+                        .frame(height: 46)
+                        .background(Color(.secondarySystemBackground), in: Capsule())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Свернуть навигатор")
+                .accessibilityLabel("Показать трек, навигация продолжается")
                 Button {
                     router.navMinimized = false
                     router.navTarget = nil

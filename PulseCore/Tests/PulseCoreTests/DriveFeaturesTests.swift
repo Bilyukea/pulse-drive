@@ -140,3 +140,16 @@ final class DriveFeaturesTests: XCTestCase {
         XCTAssertEqual(total.maxLimit, 90)
     }
 }
+
+final class YesNoTests: XCTestCase {
+    func testAnswers() {
+        XCTAssertEqual(YesNo.parse("Да"), true)
+        XCTAssertEqual(YesNo.parse("да, сохрани"), true)
+        XCTAssertEqual(YesNo.parse("Сохранить"), true)
+        XCTAssertEqual(YesNo.parse("нет"), false)
+        XCTAssertEqual(YesNo.parse("не надо"), false)
+        XCTAssertEqual(YesNo.parse("Не сохраняй"), false)
+        XCTAssertNil(YesNo.parse("какая погода"))
+        XCTAssertNil(YesNo.parse("дача"), "«да» только отдельным словом")
+    }
+}

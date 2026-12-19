@@ -30,6 +30,7 @@ struct CarJournalView: View {
     @State private var period = Period.week
     /// Свежая выгрузка CSV для «Поделиться»; собирается при каждом нажатии (B6).
     @State private var exportFile: ExportFile?
+    @ObservedObject private var speedingStore = SpeedingStore.shared
 
     enum Period: String, CaseIterable, Identifiable {
         case week = "Неделя"
@@ -114,12 +115,21 @@ struct CarJournalView: View {
                 }
             }
             ToolbarItem(placement: .topBarTrailing) {
-                Button {
-                    exportFile = CarExport.makeCSV(periodTrips, correction: correction).map(ExportFile.init)
+                Menu {
+                    Button {
+                        exportFile = CarExport.makeCSV(periodTrips, correction: correction).map(ExportFile.init)
+                    } label: {
+                        Label("Таблица CSV (поездка — строка)", systemImage: "tablecells")
+                    }
+                    Button {
+                        exportFile = DetailedExport.make(periodTrips, correction: correction).map(ExportFile.init)
+                    } label: {
+                        Label("Подробно (JSON): треки и отсчёты", systemImage: "doc.text.magnifyingglass")
+                    }
                 } label: {
                     Image(systemName: "square.and.arrow.up")
                 }
-                .accessibilityLabel("Выгрузить в CSV")
+                .accessibilityLabel("Выгрузить поездки")
                 .disabled(periodTrips.isEmpty)
             }
         }
@@ -212,6 +222,14 @@ struct CarJournalView: View {
                 if fuelledKm >= 1 {
                     LabeledContent("Средний расход, оценка", value: "≈\((liters / fuelledKm * 100).short) л/100 км")
                 }
+            }
+            // Превышения за период — по поездкам, для которых ограничения уже посчитаны.
+            if AppVariant.newInterface, let speeding = speedingStore.total(uids: list.map(\.uid)), speeding.knownKm >= 1 {
+                LabeledContent("С превышением") {
+                    Text("\(SpeedingText.percent(speeding.overShare)) пути · \(CarFormat.duration(speeding.overSeconds))")
+                        .foregroundStyle(SpeedingText.color(speeding.overShare))
+                }
+                LabeledContent("Больше чем на 20 км/ч", value: CarFormat.km(speeding.over20Km))
             }
             if let odometer = currentOdometer {
                 LabeledContent(odometer.fromCar ? "Одометр (с машины)" : "Одометр (расчётный)",

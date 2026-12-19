@@ -15,6 +15,11 @@ struct CarPlacesView: View {
     @State private var editing: SavedPlace?
     @State private var resolving = false
     @StateObject private var voice = VoiceSearch()
+    @ObservedObject private var commander = VoiceCommander.shared
+    @ObservedObject private var commandVoice = VoiceCommander.shared.voice
+    @ObservedObject private var router = AppRouter.shared
+    @Environment(\.scenePhase) private var scenePhase
+    @AppStorage(VoiceCommander.autoRouteKey) private var autoRoute = true
 
     /// Найденное место, ещё не сохранённое.
     struct FoundPlace: Identifiable {
@@ -39,17 +44,19 @@ struct CarPlacesView: View {
             if isSearching {
                 searchResults
             } else {
+                if AppVariant.newInterface { routeVoiceSection }
                 if AppVariant.newInterface { pinnedSection }
                 mapSection
                 parkingSection
                 placesSection
             }
         }
-        .navigationTitle(AppVariant.newInterface ? "Карта" : "Места")
+        .navigationTitle(AppVariant.newInterface ? "Куда едем" : "Места")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
+                    commander.stopRouteListening()
                     if voice.isListening {
                         voice.stop()
                     } else {
@@ -79,8 +86,21 @@ struct CarPlacesView: View {
         .onAppear {
             service.startMonitoring()
             search.focus(on: service.liveCoordinate)
+            startRouteVoice()
         }
-        .onDisappear { service.stopMonitoring() }
+        .onDisappear {
+            service.stopMonitoring()
+            commander.stopRouteListening()
+        }
+        .onChange(of: router.selectedTab) { _, tab in
+            if tab == .go { startRouteVoice() } else { commander.stopRouteListening() }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { startRouteVoice() } else { commander.stopRouteListening() }
+        }
+        .onChange(of: router.navTarget?.id) { _, id in
+            if id != nil { commander.stopRouteListening() }
+        }
         .onChange(of: service.liveCoordinate?.latitude) { _, _ in search.focus(on: service.liveCoordinate) }
         .sheet(item: $found) { place in
             FoundPlaceSheet(place: place, navigate: { navigate(name: place.name, lat: place.lat, lon: place.lon) }) { name, category in
@@ -93,6 +113,52 @@ struct CarPlacesView: View {
         .sheet(item: $editing) { place in
             EditPlaceSheet(place: place)
                 .presentationDetents([.medium])
+        }
+    }
+
+    // MARK: - Голос: «Построй маршрут на …»
+
+    /// Экран «Куда едем» сам слушает команду, пока он открыт (до полутора минут).
+    private func startRouteVoice() {
+        guard AppVariant.newInterface, autoRoute, router.selectedTab == .go, router.navTarget == nil,
+              scenePhase == .active, !voice.isListening else { return }
+        commander.startRouteListening()
+    }
+
+    @ViewBuilder
+    private var routeVoiceSection: some View {
+        Section {
+            HStack(spacing: 12) {
+                Image(systemName: commander.routeListeningUntil != nil ? "waveform" : "mic.slash")
+                    .font(.title3)
+                    .foregroundStyle(commander.routeListeningUntil != nil ? Color.red : Color.secondary)
+                    .symbolEffect(.variableColor.iterative, isActive: commander.routeListeningUntil != nil)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(commander.routeListeningUntil != nil ? "Слушаю: «Построй маршрут на …»" : "Голос выключен")
+                        .font(.subheadline.weight(.semibold))
+                    Text(commander.routeListeningUntil != nil
+                         ? (commandVoice.transcript.isEmpty ? "Назовите сохранённое место, адрес или объект"
+                            : commandVoice.transcript)
+                         : "Нажмите, чтобы сказать «Построй маршрут на …»")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
+                Spacer(minLength: 0)
+            }
+            .contentShape(Rectangle())
+            .onTapGesture {
+                if commander.routeListeningUntil != nil {
+                    commander.stopRouteListening()
+                } else {
+                    commander.startRouteListening()
+                }
+            }
+            .accessibilityAddTraits(.isButton)
+        } footer: {
+            if !autoRoute {
+                Text("Автоматическое прослушивание выключено в «Авто → Голос».")
+            }
         }
     }
 

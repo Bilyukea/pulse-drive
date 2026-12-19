@@ -866,6 +866,14 @@ final class CarTripService: NSObject, ObservableObject, CLLocationManagerDelegat
         if let last = draft.track.last {
             parkHere(lat: last.lat, lon: last.lon, automatic: true, date: draft.lastAlive)
         }
+        // Остаток топлива — заново по журналу; превышения — по ограничениям OpenStreetMap.
+        if AppVariant.newInterface {
+            let track = record.track
+            Task { @MainActor in
+                FuelStore.shared.recompute()
+                await SpeedingStore.shared.analyze(uid: uid, track: track)
+            }
+        }
         resolvePlace(record.track.first) { name in Self.update(uid: uid) { $0.startPlace = name } }
         resolvePlace(record.track.last) { name in Self.update(uid: uid) { $0.endPlace = name } }
     }

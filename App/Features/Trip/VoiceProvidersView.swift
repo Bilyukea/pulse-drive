@@ -9,6 +9,7 @@ struct VoiceProvidersSection: View {
     @State private var googleKey = ""
     @State private var openAIKey = ""
     @State private var refresh = 0
+    @AppStorage(VoiceCommander.autoRouteKey) private var autoRoute = true
 
     private var voice: VoiceProvider { VoiceProvider(rawValue: voiceRaw) ?? .google }
     private var recognition: RecognitionProvider { RecognitionProvider(rawValue: recognitionRaw) ?? .google }
@@ -28,6 +29,7 @@ struct VoiceProvidersSection: View {
                     ForEach(OpenAISpeech.voices) { Text($0.title).tag($0.name) }
                 }
             }
+            Toggle("«Построй маршрут на …» на экране «Куда едем»", isOn: $autoRoute)
             Picker("Распознавание", selection: $recognitionRaw) {
                 ForEach(RecognitionProvider.allCases) { Text($0.title).tag($0.rawValue) }
             }

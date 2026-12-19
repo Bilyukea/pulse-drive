@@ -45,6 +45,22 @@ struct RootView: View {
         .animation(.easeInOut(duration: 0.25), value: router.navMinimized)
         .animation(.easeInOut(duration: 0.25), value: router.navTarget?.id)
         .onAppear { DispatchQueue.main.async { KeyboardDismiss.install() } }
+        // По прибытии в несохранённое место: «Сохранить ли новое место назначения?» (ответ голосом или кнопкой).
+        .alert("Сохранить новое место назначения?", isPresented: Binding(
+            get: { router.arrivalToSave != nil },
+            set: { if !$0 { router.arrivalToSave = nil } }), presenting: router.arrivalToSave) { target in
+            Button("Сохранить") {
+                router.arrivalToSave = nil
+                VoiceCommander.shared.stop()
+                ArrivalPrompt.save(target)
+            }
+            Button("Не сохранять", role: .cancel) {
+                router.arrivalToSave = nil
+                VoiceCommander.shared.stop()
+            }
+        } message: { target in
+            Text(target.name)
+        }
     }
 
     @ViewBuilder
@@ -56,18 +72,18 @@ struct RootView: View {
         }
     }
 
-    /// Новый интерфейс Lab: «Поездка», «История», «Карта», «Авто» (этапы C, D).
+    /// Новый интерфейс: «Куда едем» (стартовый), «Поездка» (трек и навигация), «История», «Авто».
     private var labTabs: some View {
         TabView(selection: $router.selectedTab) {
+            NavigationStack { CarPlacesView() }
+                .tabItem { Label("Куда едем", systemImage: "magnifyingglass") }
+                .tag(MainTab.go)
             NavigationStack { TripHomeView() }
                 .tabItem { Label("Поездка", systemImage: "car.side") }
                 .tag(MainTab.trip)
             NavigationStack { CarJournalView() }
                 .tabItem { Label("История", systemImage: "clock.arrow.circlepath") }
                 .tag(MainTab.history)
-            NavigationStack { CarPlacesView() }
-                .tabItem { Label("Карта", systemImage: "map") }
-                .tag(MainTab.map)
             NavigationStack { AutoView() }
                 .tabItem { Label("Авто", systemImage: "car") }
                 .tag(MainTab.auto)

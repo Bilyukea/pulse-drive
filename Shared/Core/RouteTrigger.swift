@@ -41,3 +41,15 @@ enum RouteTrigger {
         text.lowercased().replacingOccurrences(of: "ё", with: "е")
     }
 }
+
+/// Ответ «да / нет» голосом (вопрос «Сохранить ли новое место назначения?»).
+enum YesNo {
+    static func parse(_ text: String) -> Bool? {
+        let t = " " + text.lowercased().replacingOccurrences(of: "ё", with: "е")
+            .components(separatedBy: CharacterSet.letters.inverted).joined(separator: " ") + " "
+        func has(_ words: [String]) -> Bool { words.contains { t.contains(" \($0) ") } }
+        if has(["нет", "не надо", "не нужно", "не сохраняй", "не сохранять", "не", "отмена"]) { return false }
+        if has(["да", "сохрани", "сохранить", "сохраняй", "конечно", "ага", "давай", "угу", "запомни"]) { return true }
+        return nil
+    }
+}

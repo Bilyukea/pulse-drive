@@ -9,6 +9,7 @@ enum PrivacySettings {
         case cameras = "privacy.cameras"
         case elevation = "privacy.elevation"
         case cloudVoice = "privacy.cloudVoice"
+        case speedLimits = "privacy.speedLimits"
 
         var id: String { rawValue }
 
@@ -18,6 +19,7 @@ enum PrivacySettings {
             case .cameras: return "Камеры на дороге"
             case .elevation: return "Высоты по маршруту"
             case .cloudVoice: return "Облачный разбор речи"
+            case .speedLimits: return "Ограничения скорости"
             }
         }
 
@@ -29,6 +31,8 @@ enum PrivacySettings {
                 return "OpenStreetMap (серверы Overpass; в Lab без maps.mail.ru). Передаётся участок карты вокруг машины."
             case .elevation:
                 return "Open-Meteo. Передаются точки линии маршрута."
+            case .speedLimits:
+                return "OpenStreetMap (серверы Overpass). После поездки передаётся линия её трека (до 120 точек), чтобы узнать ограничения скорости на дорогах. Выключено — превышения не считаются."
             case .cloudVoice where AppVariant.newInterface:
                 return "Claude (Anthropic) разбирает фразу и может уточнить место; запись фразы распознаёт выбранное облако (Google Cloud или OpenAI, «Авто → Голос»), текст на лету — Apple. Выключено: команды разбираются правилами на телефоне, речь — на устройстве. Облачный голос гида от этого переключателя не зависит: в облако уходит только текст рассказа."
             case .cloudVoice:

@@ -7,8 +7,10 @@ import SwiftData
 /// Общий маршрутизатор приложения: навигатор открывается поверх любого экрана — из «Мест» и из Siri.
 final class AppRouter: ObservableObject {
     static let shared = AppRouter()
-    /// Выбранная вкладка нового интерфейса Lab («Поездка», «История», «Карта», «Авто»).
-    @Published var selectedTab: MainTab = .trip
+    /// Выбранная вкладка: приложение открывается на «Куда едем» (владелец, 19.12.2026).
+    @Published var selectedTab: MainTab = .go
+    /// Приехали в место, которого нет среди сохранённых, — спросить, сохранить ли его.
+    @Published var arrivalToSave: NavTarget?
     @Published var navTarget: NavTarget? {
         didSet { if navTarget == nil { lastDestination = nil } }
     }
@@ -52,7 +54,7 @@ final class AppRouter: ObservableObject {
 
 /// Вкладки нового интерфейса Lab (этапы C, D).
 enum MainTab: Hashable {
-    case trip, history, map, auto, lab
+    case go, trip, history, map, auto, lab
 }
 
 /// Распознавание голоса: одна фраза — пункт назначения.
@@ -75,6 +77,10 @@ final class VoiceSearch: NSObject, ObservableObject {
     private(set) var cloudProblem: String?
     /// Запись фразы для облачного распознавания; nil — облако не используется.
     private var recorder: CommandAudioRecorder?
+    /// Ожидание команды («Построй маршрут на …»): фраза без неё отбрасывается без облака и без ответа,
+    /// вместо этого вызывается `onIgnored` (и при тишине тоже).
+    var trigger: ((String) -> Bool)?
+    var onIgnored: (() -> Void)?
 
     private let engine = AVAudioEngine()
     private var request: SFSpeechAudioBufferRecognitionRequest?
@@ -239,6 +245,10 @@ final class VoiceSearch: NSObject, ObservableObject {
         let audio = recorder?.audio ?? Data()
         recorder = nil
         lastEngine = "Apple"
+        if let trigger, !(trigger(text) || trigger(polishTranscript)) {
+            onIgnored?()
+            return
+        }
         // Меньше полусекунды звука или ни один распознаватель ничего не услышал — нечего отправлять.
         let heard = !text.isEmpty || !polishTranscript.isEmpty
         if let callback, heard, audio.count > CommandAudioRecorder.sampleRate {
