@@ -42,13 +42,19 @@ final class TourGuide: ObservableObject {
     func stop() {
         let speaking = phase == .speaking
         phase = .idle
-        if speaking { Speaker.shared.stop() }
+        if speaking {
+            Speaker.shared.stop()
+            AudioCoordinator.shared.stopped(.guide)
+        }
         show(nil)
     }
 
     /// Найти интересное рядом и рассказать.
     func tell() {
         guard phase == .idle else { return }
+        guard PrivacySettings.isEnabled(.onlineGuide) else {
+            return show("Онлайн-гид выключен: «Авто» → «Конфиденциальность»", error: true)
+        }
         guard ClaudeAPI.isAvailable else {
             return show("Для рассказа нужен ключ Claude", error: true)
         }
@@ -232,6 +238,10 @@ final class TourGuide: ObservableObject {
     // MARK: Рассказ (Claude)
 
     private static func story(about sights: [Sight], told: [String]) async throws -> (String, [String]) {
+        // Lab: годы и числа — словами в нужном падеже: синтезатор (особенно голос iPhone) путает окончания.
+        let numbersRule = AppVariant.newInterface
+            ? "годы, числа, века и единицы пиши словами в нужном падеже («в тысяча шестьсот пятьдесят пятом году», «двадцать километров», «восемнадцатый век»), без цифр и римских чисел."
+            : "годы и числа пиши так, чтобы их было удобно слушать."
         let system = """
         Ты — гид в машине. Водитель едет по Польше и просит рассказать об интересном рядом. \
         Тебе дают объекты рядом с машиной из Википедии (польской, русской, английской) и с карты OpenStreetMap: \
@@ -242,8 +252,7 @@ final class TourGuide: ObservableObject {
         При прочих равных предпочитай то, что впереди или сбоку по ходу движения и ближе.
         Расскажи о них по-русски, живо и содержательно, как хороший экскурсовод: история, люди, события, \
         необычные детали, легенды (называя их легендами), — всего 170–260 слов. Текст будет прочитан вслух \
-        синтезатором речи: без списков, скобок, кавычек-ёлочек, сокращений, ссылок и разметки; годы и числа пиши так, \
-        чтобы их было удобно слушать. Называй, где объект: «слева примерно в километре», «впереди через два километра». \
+        синтезатором речи: без списков, скобок, кавычек-ёлочек, сокращений, ссылок и разметки; \(numbersRule) Называй, где объект: «слева примерно в километре», «впереди через два километра». \
         Польские названия пиши русскими буквами, как их произносят.
         Точность важнее красоты. Факты бери из данных, из веб-поиска, если он доступен (поищи подробности о выбранных \
         объектах, одним-двумя запросами), и из собственных знаний — только то, в чём уверен, особенно даты, имена и числа. \
@@ -282,8 +291,12 @@ final class TourGuide: ObservableObject {
     // MARK: Речь
 
     private func speak(_ story: String, titles: [String]) {
-        // Ролик не должен говорить одновременно с гидом.
-        YouTubeBrowser.shared.pause()
+        // Ролик не должен говорить одновременно с гидом. В Lab он продолжится после рассказа.
+        if AudioCoordinator.shared.isActive {
+            AudioCoordinator.shared.began(.guide)
+        } else {
+            YouTubeBrowser.shared.pause()
+        }
         phase = .speaking
         show(titles.isEmpty ? "Рассказываю…" : "Рассказываю: " + titles.joined(separator: ", "), keep: true)
         Speaker.shared.say(story) { [weak self] in
@@ -291,6 +304,7 @@ final class TourGuide: ObservableObject {
                 guard let self, self.phase == .speaking else { return }
                 self.phase = .idle
                 self.show(nil)
+                AudioCoordinator.shared.ended(.guide)
             }
         }
     }

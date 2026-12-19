@@ -31,6 +31,9 @@ enum CarPrefs {
     static let tankLiters = "car.tankLiters"
     /// Предупреждать, если машина едет, а адаптер не на связи (не проснулся).
     static let warnNoAdapter = "car.warnNoAdapter"
+    /// Название машины на вкладке «Поездка».
+    static let carName = "car.name"
+    static let defaultCarName = "Toyota Corolla"
 
     static let defaultStopTimeout = 180
     static let defaultMinTripMeters = 200
@@ -127,115 +130,6 @@ enum CarOdometer {
     }
 }
 
-/// Поездка, которая записывается прямо сейчас. Раз в полминуты сохраняется в файл,
-/// чтобы не потеряться, если система выгрузит приложение посреди дороги.
-struct TripDraft: Codable {
-    var start: Date
-    /// Когда двигатель последний раз работал (или машина ехала).
-    var lastAlive: Date
-    var distanceObd = 0.0
-    var distanceGps = 0.0
-    var fuelLiters = 0.0
-    var hasFuel = false
-    var hasObdSpeed = false
-    var maxSpeed = 0.0
-    var odoStart: Double?
-    var coolant: Double?
-    var fuelLevelStart: Double?
-    var fuelLevelEnd: Double?
-    var track: [TripPoint] = []
-    var speeds: [TripSpeedSample] = []
-    /// Журнал параметров движения, раз в секунду.
-    var samples: [TripSample] = []
-    /// Фильтр дребезга GPS.
-    var filter = TrackFilter()
-    /// Запись начата вручную (по GPS); сама не заканчивается.
-    var manual = false
-    // Для интегрирования скорости
-    var lastSampleAt: Date?
-    var lastSpeed: Double?
-    var gpsAtLastSample = 0.0
-    // Последние значения с адаптера — для журнала параметров и фильтра GPS
-    var lastObdAt: Date?
-    var lastRPM: Double?
-    var lastLph: Double?
-    var lastAltitude: Double?
-
-    /// Пробег на сейчас, км.
-    var distanceKm: Double { hasObdSpeed && distanceObd > 0 ? distanceObd : distanceGps }
-
-    /// Скорость с адаптера, если она свежая (не старше 3 с).
-    func freshObdSpeed(at date: Date) -> Double? {
-        guard let lastObdAt, let lastSpeed, abs(date.timeIntervalSince(lastObdAt)) <= 3 else { return nil }
-        return lastSpeed
-    }
-
-    /// Новый отсчёт с адаптера: скорость (км/ч), расход воздуха (г/с), обороты.
-    mutating func addSample(speed: Double, maf: Double?, rpm: Double?, at now: Date) {
-        hasObdSpeed = true
-        if let last = lastSampleAt, let previous = lastSpeed {
-            let dt = now.timeIntervalSince(last)
-            if dt > 0, dt <= 10 {
-                distanceObd += (previous + speed) / 2 * dt / 3600
-                if let maf {
-                    fuelLiters += OBDMath.fuelRate(mafGramsPerSecond: maf) * dt
-                    hasFuel = true
-                }
-            } else if dt > 10 {
-                // Разрыв связи с адаптером: пробег за это время берём из GPS.
-                distanceObd += max(0, distanceGps - gpsAtLastSample)
-            }
-        }
-        lastSampleAt = now
-        lastSpeed = speed
-        lastObdAt = now
-        lastRPM = rpm
-        lastLph = maf.map { OBDMath.fuelRate(mafGramsPerSecond: $0) * 3600 }
-        gpsAtLastSample = distanceGps
-        maxSpeed = max(maxSpeed, speed)
-        log(kmh: speed, at: now)
-    }
-
-    /// Запись в журнал параметров не чаще раза в секунду, скорость для графика — раз в 2 с.
-    private mutating func log(kmh: Double?, at date: Date) {
-        let t = date.timeIntervalSince(start)
-        if (samples.last?.t ?? -10) + 1 <= t {
-            let fresh = lastObdAt.map { abs(date.timeIntervalSince($0)) <= 3 } ?? false
-            samples.append(TripSample(t: t, kmh: kmh, rpm: fresh ? lastRPM : nil,
-                                      lph: fresh ? lastLph : nil, alt: lastAltitude))
-        }
-        if let kmh, (speeds.last?.t ?? -10) + 2 <= t {
-            speeds.append(TripSpeedSample(t: t, kmh: kmh))
-        }
-    }
-
-    /// Новая точка GPS. Проходит через фильтр дребезга; на стоянке трек не растёт.
-    /// Возвращает true, если машина движется по GPS.
-    @discardableResult
-    mutating func addLocation(lat: Double, lon: Double, accuracy: Double, gpsSpeed: Double,
-                              altitude: Double?, at date: Date) -> Bool {
-        let t = date.timeIntervalSince(start)
-        guard t >= 0 else { return false }
-        if let altitude { lastAltitude = altitude }
-        let obd = freshObdSpeed(at: date)
-        // Адаптер молчит — скорость и журнал ведём по GPS.
-        if obd == nil, gpsSpeed >= 0 {
-            let kmh = gpsSpeed * 3.6
-            maxSpeed = max(maxSpeed, kmh)
-            log(kmh: kmh, at: date)
-        }
-        guard let point = filter.add(t: t, lat: lat, lon: lon, accuracy: accuracy,
-                                     gpsSpeed: gpsSpeed, obdSpeed: obd) else { return false }
-        if let last = track.last {
-            let km = OBDMath.haversineKm(lat1: last.lat, lon1: last.lon, lat2: point.lat, lon2: point.lon)
-            let dt = t - last.t
-            if dt > 0, km / (dt / 3600) < 250 { distanceGps += km }
-        }
-        track.append(point)
-        return (point.kmh ?? 0) >= 3
-    }
-}
-
 /// Журнал пробегов: слушает адаптер OBD2, сам начинает и заканчивает поездку, пишет скорость и трек GPS.
 ///
 /// Начало поездки — адаптер на связи и двигатель работает; конец — двигатель не работает или связи нет
@@ -252,8 +146,6 @@ final class CarTripService: NSObject, ObservableObject, CLLocationManagerDelegat
     @Published private(set) var liveLoad: Double?
     /// Напряжение бортовой сети, В.
     @Published private(set) var liveVoltage: Double?
-    /// Сколько литров этой поездки уже вычтено из расчётного остатка в баке.
-    private var fuelSeen = 0.0
     @Published private(set) var liveFuelLevel: Double?
     @Published private(set) var liveDistanceKm = 0.0
     @Published private(set) var liveFuelLiters: Double?
@@ -275,12 +167,36 @@ final class CarTripService: NSObject, ObservableObject, CLLocationManagerDelegat
     @Published private(set) var liveAltitude: Double?
     @Published private(set) var liveCourse: Double?
     @Published private(set) var liveCoordinate: CLLocationCoordinate2D?
+    /// Когда пришло каждое показание адаптера и скорость GPS — для свежести на экране (не @Published:
+    /// экраны перечитывают раз в секунду).
+    private(set) var liveStamps: [LiveParam: Date] = [:]
+    private(set) var liveGPSAt: Date?
+    /// Итог последней поездки — для состояния «Завершение» на вкладке «Поездка».
+    @Published private(set) var lastSummary: TripSummary?
+
+    /// Показания с отметками времени для экрана.
+    var snapshot: LiveSnapshot {
+        var values: [LiveParam: Double] = [:]
+        values[.speed] = liveSpeed
+        values[.rpm] = liveRPM
+        values[.fuelRate] = liveFuelRate
+        values[.coolant] = liveCoolant
+        values[.fuelLevel] = liveFuelLevel
+        values[.voltage] = liveVoltage
+        values[.load] = liveLoad
+        return LiveSnapshot(values: values, stamps: liveStamps, linkUp: screenshotLinkUp ?? link.isReady,
+                            gpsSpeedKmh: liveGPSSpeed, gpsAt: liveGPSAt)
+    }
+    /// Только для снимков экрана Lab: «адаптер на связи» без адаптера.
+    private var screenshotLinkUp: Bool?
 
     private let link = OBDLink.shared
-    private var draft: TripDraft?
+    /// Жизненный цикл поездки (PulseCore): когда начать, когда закончить, что накопить.
+    private var engine = TripEngine()
+    private var draft: TripDraft? { engine.draft }
     private var pollToken = 0
     private var cycleIndex = 0
-    private var engineAlive = false
+    private var engineAlive: Bool { engine.engineAlive }
     /// Шина машины — CAN с 11-битными адресами (только на ней пробуем запросы одометра).
     private var canBus = false
     private var lastDraftSave = Date.distantPast
@@ -290,6 +206,18 @@ final class CarTripService: NSObject, ObservableObject, CLLocationManagerDelegat
     /// Открыт экран приборов — GPS работает и без записи поездки.
     private var monitorCount = 0
     private var lastTrackPublish = Date.distantPast
+    private var staleCheckToken = 0
+    /// Для экрана разработчика Lab: циклы опроса адаптера (не @Published — экран обновляет их сам по таймеру).
+    private(set) var pollCycles = 0
+    private(set) var lastPollDuration: TimeInterval?
+    private(set) var lastPollAt: Date?
+
+    /// Аккумулятор (Lab): замеры напряжения превращаются в события покоя, пуска и зарядки.
+    private var battery = BatteryWatch(stoppedAt: BatteryPrefs.stoppedAt)
+    /// Блок двигателя отвечает (зажигание включено), хотя двигатель не работает.
+    private var ignitionOn = false
+    /// Когда на стоянке последний раз проверяли блок двигателя (запрос в шину).
+    private var parkedProbeAt = Date.distantPast
 
     private lazy var locationManager: CLLocationManager = {
         let manager = CLLocationManager()
@@ -306,6 +234,15 @@ final class CarTripService: NSObject, ObservableObject, CLLocationManagerDelegat
 
     /// Вызывается при запуске приложения и при изменении настроек.
     func activate() {
+        // Поездки, которые не успели или не смогли записаться в прошлый раз (B1, B2).
+        flushQueue()
+        // Демо-режим Lab: ни адаптера, ни фонового GPS.
+        if AppVariant.isDemo {
+            pollToken += 1
+            link.deactivate()
+            status = "Демо-режим: адаптер и фоновый GPS выключены"
+            return
+        }
         guard CarPrefs.isEnabled, OBDLink.savedAdapterID != nil else {
             pollToken += 1
             link.deactivate()
@@ -349,12 +286,13 @@ final class CarTripService: NSObject, ObservableObject, CLLocationManagerDelegat
 
     private func linkLost() {
         pollToken += 1
-        engineAlive = false
         liveSpeed = nil
         liveRPM = nil
+        syncEngineConfig()
+        raw { .linkLost(t: $0) }
+        apply(engine.linkLost(at: Date()))
         if draft != nil {
             status = "Связь с адаптером пропала — жду"
-            saveDraft()
             scheduleStaleCheck()
         } else {
             status = "Жду адаптер — заведите машину"
@@ -372,6 +310,13 @@ final class CarTripService: NSObject, ObservableObject, CLLocationManagerDelegat
             guard !pids.isEmpty else {
                 self.status = "Адаптер на связи, зажигание выключено"
                 self.finishIfStale()
+                self.ignitionOn = false
+                // Lab: на стоянке в шину машины не стучимся каждые 3 секунды — только напряжение и редкие проверки.
+                if self.parkedModeAllowed {
+                    self.parkedProbeAt = Date()
+                    self.parked(token)
+                    return
+                }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.bootstrap(token) }
                 return
             }
@@ -467,9 +412,18 @@ final class CarTripService: NSObject, ObservableObject, CLLocationManagerDelegat
 
     private func finishCycle(_ reading: Reading, started: Date, token: Int) {
         lastActivity = Date()
+        pollCycles += 1
+        lastPollDuration = Date().timeIntervalSince(started)
+        lastPollAt = Date()
         consume(reading, at: Date())
         // В фоне система даёт приложению около 10 секунд после каждого ответа адаптера,
         // поэтому пауза между опросами короткая даже при заглушённом двигателе.
+        if parkedModeAllowed {
+            ignitionOn = reading.rpm != nil
+            parkedProbeAt = Date()
+            parked(token)
+            return
+        }
         let period = engineAlive ? 1.0 : 3.0
         let delay = max(0.15, period - Date().timeIntervalSince(started))
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in self?.cycle(token) }
@@ -483,34 +437,117 @@ final class CarTripService: NSObject, ObservableObject, CLLocationManagerDelegat
         if let level = reading.fuelLevel { liveFuelLevel = level }
         if let load = reading.load { liveLoad = load }
         if let voltage = reading.voltage { liveVoltage = voltage }
+        let measured: [(LiveParam, Double?)] = [(.rpm, reading.rpm), (.speed, reading.speed), (.fuelRate, reading.maf),
+                                                (.coolant, reading.coolant), (.fuelLevel, reading.fuelLevel),
+                                                (.load, reading.load), (.voltage, reading.voltage)]
+        for (param, value) in measured where value != nil { liveStamps[param] = now }
 
-        let alive = (reading.rpm ?? 0) > 0 || (reading.speed ?? 0) > 0
-        engineAlive = alive
-        if alive {
-            if draft == nil { beginTrip(at: now) }
-            draft?.lastAlive = now
+        let obd = OBDReading(rpm: reading.rpm, speed: reading.speed, maf: reading.maf,
+                             coolant: reading.coolant, fuelLevel: reading.fuelLevel)
+        raw { .obd(t: $0, rpm: obd.rpm, speed: obd.speed, maf: obd.maf, coolant: obd.coolant, fuelLevel: obd.fuelLevel) }
+        syncEngineConfig()
+        let effects = engine.obd(obd, at: now)
+        if AppVariant.newInterface {
+            ignitionOn = reading.rpm != nil
+            if let voltage = reading.voltage { feedBattery(battery.sample(voltage + BatteryPrefs.offset, at: now)) }
+            if let coolant = reading.coolant { feedBattery(battery.coolant(coolant, at: now)) }
+            feedBattery(battery.engine(running: engineAlive, at: now))
         }
-        guard draft != nil else {
+        guard draft != nil || !effects.isEmpty else {
             status = reading.rpm == nil ? "Адаптер на связи, зажигание выключено" : "Адаптер на связи, двигатель не работает"
             return
         }
-        if let speed = reading.speed {
-            draft?.addSample(speed: speed, maf: reading.maf, rpm: reading.rpm, at: now)
-        }
-        if let coolant = reading.coolant { draft?.coolant = coolant }
-        if let level = reading.fuelLevel {
-            if draft?.fuelLevelStart == nil { draft?.fuelLevelStart = level }
-            draft?.fuelLevelEnd = level
-        }
+        apply(effects)
+        guard draft != nil else { return }
         publishDraft()
         if draft?.manual == true {
             status = "Запись по GPS (адаптер на связи)"
         } else {
-            status = alive ? "Идёт запись поездки" : "Двигатель заглушён — жду продолжения"
+            status = obd.isAlive ? "Идёт запись поездки" : "Двигатель заглушён — жду продолжения"
         }
-        if now.timeIntervalSince(lastDraftSave) > 30 { saveDraft() }
-        if !alive, draft?.manual != true, let last = draft?.lastAlive, now.timeIntervalSince(last) > CarPrefs.stopTimeoutSeconds {
-            finishTrip()
+    }
+
+    // MARK: - Стоянка (Lab)
+
+    /// Двигатель не работает и поездки нет — опрос переходит в режим стоянки.
+    private var parkedModeAllowed: Bool { AppVariant.newInterface && draft == nil && !engineAlive }
+
+    /// Режим стоянки: напряжение раз в секунду (его меряет адаптер, машина не задействована), при просадке —
+    /// как можно чаще, чтобы поймать провал при пуске; блок двигателя — раз в 2 с при включённом зажигании,
+    /// иначе раз в 20–60 с. Подскок напряжения до зарядного — двигатель заведён, сразу проверяем обороты.
+    private func parked(_ token: Int) {
+        guard token == pollToken, link.isReady else { return }
+        let now = Date()
+        let sinceProbe = now.timeIntervalSince(parkedProbeAt)
+        let probeEvery = ParkedPoll.probeInterval(now: now, stoppedAt: battery.stoppedAt, ignitionOn: ignitionOn)
+        if sinceProbe >= probeEvery || (battery.running && sinceProbe >= 2) {
+            parkedProbeAt = now
+            probeEngine(token)
+            return
+        }
+        link.send("ATRV", timeout: 2) { [weak self] response in
+            guard let self, token == self.pollToken else { return }
+            let at = Date()
+            self.lastActivity = at
+            if let raw = response.flatMap(OBDMath.voltage) {
+                self.liveVoltage = raw
+                self.liveStamps[.voltage] = at
+                self.feedBattery(self.battery.sample(raw + BatteryPrefs.offset, at: at))
+            }
+            let wait = ParkedPoll.voltageInterval(now: at, burstUntil: self.battery.burstUntil)
+            if wait < 0.1 {
+                self.parked(token)
+            } else {
+                DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in self?.parked(token) }
+            }
+        }
+    }
+
+    /// Один запрос оборотов: заведён — обычный опрос и запись поездки; нет — дальше стоянка.
+    private func probeEngine(_ token: Int) {
+        guard !supported.isEmpty else {
+            bootstrap(token)
+            return
+        }
+        link.send("010C", timeout: 3) { [weak self] response in
+            guard let self, token == self.pollToken else { return }
+            self.lastActivity = Date()
+            let rpm = response.flatMap(OBDMath.rpm)
+            self.ignitionOn = rpm != nil
+            if let rpm, rpm > 0 {
+                self.cycle(token)
+                return
+            }
+            self.status = rpm == nil ? "Адаптер на связи, зажигание выключено" : "Адаптер на связи, двигатель не работает"
+            self.parked(token)
+        }
+    }
+
+    private func feedBattery(_ events: [BatteryEvent]) {
+        BatteryPrefs.stoppedAt = battery.stoppedAt
+        BatteryStore.shared.add(events)
+        if let volts = battery.lastVolts, let at = battery.lastAt {
+            let state = battery.running ? "Двигатель работает" : (ignitionOn ? "Зажигание включено" : "Стоянка")
+            BatteryStore.shared.live(volts, at: at, state: state)
+        }
+    }
+
+    /// Настройки, которые владелец может поменять на ходу.
+    private func syncEngineConfig() {
+        engine.config.stopTimeout = CarPrefs.stopTimeoutSeconds
+    }
+
+    /// Выполнить то, что решил движок поездки.
+    private func apply(_ effects: [TripEngine.Effect]) {
+        for effect in effects {
+            switch effect {
+            case let .began(manual):
+                began(manual: manual)
+            case .saveDraft:
+                saveDraft()
+            case let .finished(finished, reason):
+                finishTrip(finished, reason: reason)
+            }
         }
     }
 
@@ -519,14 +556,11 @@ final class CarTripService: NSObject, ObservableObject, CLLocationManagerDelegat
         liveDistanceKm = draft.distanceKm
         liveFuelLiters = draft.hasFuel ? draft.fuelLiters * CarPrefs.fuelCorrection : nil
         // Расчётный остаток в баке убывает на израсходованное с прошлого обновления.
-        if let liters = liveFuelLiters {
-            let burned = liters - fuelSeen
-            let defaults = UserDefaults.standard
-            let tank = defaults.double(forKey: CarPrefs.tankLiters)
-            if burned > 0, burned < 2, tank > 0 {
-                defaults.set(max(0, tank - burned), forKey: CarPrefs.tankLiters)
-            }
-            fuelSeen = liters
+        let burned = engine.takeBurnedFuel(correction: CarPrefs.fuelCorrection)
+        let defaults = UserDefaults.standard
+        let tank = defaults.double(forKey: CarPrefs.tankLiters)
+        if burned > 0, tank > 0 {
+            defaults.set(max(0, tank - burned), forKey: CarPrefs.tankLiters)
         }
         liveStart = draft.start
         // Карту обновляем не чаще раза в 3 с: очистка трека на длинной поездке не бесплатная.
@@ -538,49 +572,66 @@ final class CarTripService: NSObject, ObservableObject, CLLocationManagerDelegat
 
     // MARK: - Поездка
 
-    private func beginTrip(at now: Date, manual: Bool = false) {
-        var fresh = TripDraft(start: now, lastAlive: now)
-        fuelSeen = 0
-        fresh.manual = manual
-        draft = fresh
+    /// Движок начал поездку.
+    private func began(manual: Bool) {
+        // Lab (D): машина поехала — напоминание об оплате парковки больше не нужно.
+        if AppVariant.newInterface { Task { @MainActor in ParkingReminders.cancelLatest() } }
         isRecording = true
         isManual = manual
-        liveStart = now
+        liveStart = draft?.start
         liveDistanceKm = 0
         liveFuelLiters = nil
         liveTrack = []
         lastTrackPublish = .distantPast
         startLocation()
-        saveDraft()
         if let query = CarPrefs.selectedOdometerQuery, canBus {
             readOdometer(query) { [weak self] km, _ in
-                if let km { self?.draft?.odoStart = km }
+                if let km { self?.engine.update { $0.odoStart = km } }
             }
         }
     }
 
-    private func finishTrip() {
-        guard let finished = draft else { return }
-        draft = nil
+    /// Движок закончил поездку.
+    private func finishTrip(_ finished: TripDraft, reason: TripEndReason) {
         isRecording = false
         isManual = false
         liveStart = nil
         liveTrack = []
         if monitorCount == 0 { stopLocation() }
-        removeDraftFile()
         status = link.isReady ? "Адаптер на связи, двигатель не работает" : "Жду адаптер — заведите машину"
-        if let query = CarPrefs.selectedOdometerQuery, canBus, link.isReady {
-            readOdometer(query) { [weak self] km, _ in self?.store(finished, odoEnd: km) }
-        } else {
-            store(finished, odoEnd: nil)
+        // B1: сначала поездка ложится в очередь на диске, и только потом удаляется черновик.
+        let query = reason == .recovered ? nil : CarPrefs.selectedOdometerQuery
+        let wantsOdometer = query != nil && canBus && link.isReady
+        var pending = PendingTrip(draft: finished, reason: reason, finishedAt: Date(), needsOdometer: wantsOdometer)
+        let price = UserDefaults.standard.double(forKey: CarPrefs.fuelPrice)
+        pending.fuelPrice = price > 0 ? price : nil
+        let record = TripRecord(draft: finished, uid: pending.id, odoEnd: nil)
+        lastSummary = TripSummary(record: record, reason: reason, fuelFactor: CarPrefs.fuelCorrection,
+                                  fuelPrice: UserDefaults.standard.double(forKey: CarPrefs.fuelPrice),
+                                  save: record.isLongEnough(minKm: CarPrefs.minTripKm) ? .saving : .tooShort)
+        enqueue(pending)
+        guard wantsOdometer, let query else {
+            flushQueue()
+            return
         }
+        // Одометр в конце — не дольше 10 секунд; не ответил — поездка записывается без него.
+        var answered = false
+        let done: (Double?) -> Void = { [weak self] km in
+            guard let self, !answered else { return }
+            answered = true
+            pending.odoEnd = km
+            pending.odometerDone = true
+            self.enqueue(pending)
+            self.flushQueue()
+        }
+        readOdometer(query) { km, _ in done(km) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 10) { done(nil) }
     }
 
     /// Поездка без связи и без работающего двигателя дольше положенного — закрываем.
     private func finishIfStale() {
-        guard draft?.manual != true, let last = draft?.lastAlive, !engineAlive,
-              Date().timeIntervalSince(last) > CarPrefs.stopTimeoutSeconds else { return }
-        finishTrip()
+        syncEngineConfig()
+        apply(engine.tick(at: Date()))
     }
 
     // MARK: - Парковка
@@ -588,16 +639,24 @@ final class CarTripService: NSObject, ObservableObject, CLLocationManagerDelegat
     /// Запомнить, что машина оставлена в текущей точке (кнопка «Я припарковался здесь»).
     func saveParkingHere() {
         guard let coordinate = liveCoordinate else { return }
-        parkHere(lat: coordinate.latitude, lon: coordinate.longitude, automatic: false, date: Date())
+        parkHere(lat: coordinate.latitude, lon: coordinate.longitude, automatic: false, date: Date(), accuracy: liveAccuracy)
     }
 
     /// Новое место парковки; старые храним только последние 20.
-    private func parkHere(lat: Double, lon: Double, automatic: Bool, date: Date) {
+    private func parkHere(lat: Double, lon: Double, automatic: Bool, date: Date, accuracy: Double? = nil) {
         let uid = UUID().uuidString
         Task { @MainActor in
             let context = MainStore.shared.container.mainContext
+            if AppVariant.newInterface, automatic {
+                // Lab (D): запоздавшая автоматическая точка не заменяет свежую ручную парковку.
+                var latest = FetchDescriptor<ParkingSpot>(sortBy: [SortDescriptor(\.date, order: .reverse)])
+                latest.fetchLimit = 1
+                let last = (try? context.fetch(latest))?.first
+                guard ParkingRules.shouldSaveAutomatic(at: date, latest: last.map { ($0.date, $0.automatic) }) else { return }
+            }
             let spot = ParkingSpot(lat: lat, lon: lon, automatic: automatic, date: date)
             spot.uid = uid
+            spot.accuracy = accuracy
             context.insert(spot)
             let all = (try? context.fetch(FetchDescriptor<ParkingSpot>(sortBy: [SortDescriptor(\.date, order: .reverse)]))) ?? []
             for old in all.dropFirst(20) { context.delete(old) }
@@ -619,15 +678,19 @@ final class CarTripService: NSObject, ObservableObject, CLLocationManagerDelegat
     /// Начать запись поездки вручную — по GPS, без адаптера (если адаптер на связи, его данные тоже пишутся).
     func startManualTrip() {
         guard draft == nil else { return }
-        beginTrip(at: Date(), manual: true)
+        guard !AppVariant.isDemo else {
+            status = "Демо-режим: запись поездок выключена"
+            return
+        }
+        raw { .startManual(t: $0) }
+        apply(engine.startManual(at: Date()))
         status = "Запись по GPS"
     }
 
     /// Закончить текущую запись (ручную или автоматическую) прямо сейчас.
     func stopTrip() {
-        guard draft != nil else { return }
-        draft?.lastAlive = Date()
-        finishTrip()
+        if draft != nil { raw { .stop(t: $0) } }
+        apply(engine.stop(at: Date()))
     }
 
     // MARK: - Экран приборов
@@ -635,6 +698,7 @@ final class CarTripService: NSObject, ObservableObject, CLLocationManagerDelegat
     /// Экран приборов открыт: GPS нужен и без записи поездки.
     func startMonitoring() {
         monitorCount += 1
+        if LabScreenshot.isActive { return }
         refreshLocationAccess()
         startLocation()
     }
@@ -644,57 +708,170 @@ final class CarTripService: NSObject, ObservableObject, CLLocationManagerDelegat
         if monitorCount == 0, draft == nil { stopLocation() }
     }
 
+    /// Проверка «не пора ли закрыть поездку», пока адаптер молчит. Повторяется, пока поездка идёт без адаптера:
+    /// GPS может продлевать поездку (B4), и одной проверки уже мало.
     private func scheduleStaleCheck() {
+        staleCheckToken += 1
+        let token = staleCheckToken
         let delay = CarPrefs.stopTimeoutSeconds + 2
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in self?.finishIfStale() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self, token == self.staleCheckToken else { return }
+            self.finishIfStale()
+            if self.draft != nil, !self.link.isReady { self.scheduleStaleCheck() }
+        }
     }
 
-    private func store(_ finished: TripDraft, odoEnd: Double?) {
-        guard max(finished.distanceObd, finished.distanceGps) >= CarPrefs.minTripKm else { return }
-        let track = Self.thin(finished.track, limit: 3000)
-        let speeds = Self.thin(finished.speeds, limit: 1200)
-        let samples = Self.thin(finished.samples, limit: 3600)
-        let gpsOnly = !finished.hasObdSpeed
-        let uid = UUID().uuidString
-        let correction = CarPrefs.fuelCorrection
-        let wantsNotice = CarPrefs.flag(CarPrefs.notify)
-        Task { @MainActor in
-            let context = MainStore.shared.container.mainContext
-            let trip = CarTrip(start: finished.start, end: finished.lastAlive)
-            trip.uid = uid
-            trip.distanceObdKm = finished.hasObdSpeed ? finished.distanceObd : 0
-            trip.distanceGpsKm = finished.distanceGps
-            trip.fuelLiters = finished.hasFuel ? finished.fuelLiters : nil
-            trip.maxSpeed = finished.maxSpeed
-            trip.odoStartKm = finished.odoStart
-            trip.odoEndKm = odoEnd
-            trip.coolantC = finished.coolant
-            trip.fuelLevelStart = finished.fuelLevelStart
-            trip.fuelLevelEnd = finished.fuelLevelEnd
-            trip.track = track
-            trip.speeds = speeds
-            trip.samples = samples
-            trip.gpsOnly = gpsOnly
-            context.insert(trip)
-            try? context.save()
-            if wantsNotice {
-                Self.notify(km: trip.distanceKm, duration: trip.duration, liters: trip.fuel(factor: correction), uid: uid)
+    // MARK: - Lab: сырые данные и симулятор
+
+    /// Запись сырых данных поездки — только в Lab, по кнопке на экране разработчика. Файл остаётся на телефоне.
+    private(set) lazy var rawRecorder: RawTripRecorder? = {
+        guard AppVariant.isLab,
+              let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return nil }
+        let name = AppVariant.isDemo ? "lab-demo-raw-trip.jsonl" : "lab-car-raw-trip.jsonl"
+        return RawTripRecorder(url: support.appendingPathComponent(name))
+    }()
+
+    private func raw(_ make: (Double) -> RawEvent) {
+        guard let rawRecorder, rawRecorder.isRecording else { return }
+        rawRecorder.append(make(rawRecorder.t(Date())))
+    }
+
+    /// Включить или выключить запись сырых данных (экран Lab).
+    func setRawRecording(_ on: Bool) {
+        guard let rawRecorder else { return }
+        if on {
+            do {
+                try rawRecorder.start(at: Date(), app: AppVariant.version + " " + AppVariant.gitCommit)
+            } catch {
+                saveProblem = "Запись сырых данных не началась: \(error.localizedDescription)"
+            }
+        } else {
+            rawRecorder.stop()
+        }
+        objectWillChange.send()
+    }
+
+    /// Демо-режим Lab: положить поездки симулятора в очередь и записать в демо-журнал обычным путём (B1).
+    func storeSimulatedTrips(_ finished: [TripSimulator.Finished]) {
+        guard AppVariant.isDemo else { return }
+        for trip in finished {
+            enqueue(PendingTrip(draft: trip.draft, reason: trip.reason, finishedAt: Date(), needsOdometer: false))
+        }
+        flushQueue()
+    }
+
+    // MARK: - Очередь записи (B1, B2)
+
+    /// Законченные поездки ждут записи в журнал здесь — по файлу на поездку.
+    private lazy var queue: TripQueue = {
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        return TripQueue(folder: support.appendingPathComponent(AppVariant.tripQueueFolderName, isDirectory: true))
+    }()
+    /// Поездки, которые не удалось даже положить в очередь на диске (диск полон) — держим в памяти и повторяем.
+    private var unqueued: [PendingTrip] = []
+    private var retryScheduled = false
+    /// Сколько поездок ждут записи в журнал.
+    @Published private(set) var pendingTrips = 0
+    /// Почему поездки не записываются; nil — всё в порядке.
+    @Published private(set) var saveProblem: String?
+
+    /// Для экрана разработчика Lab: очередь (число поездок, нечитаемые файлы, размер).
+    var queueInfo: (count: Int, unreadable: Int, bytes: Int) {
+        let loaded = queue.load()
+        return (loaded.trips.count + unqueued.count, loaded.unreadable, queue.bytes)
+    }
+
+    private func enqueue(_ pending: PendingTrip) {
+        do {
+            try queue.put(pending)
+            unqueued.removeAll { $0.id == pending.id }
+            // Черновик больше не нужен: поездка лежит в очереди.
+            if draft == nil { removeDraftFile() }
+        } catch {
+            unqueued.removeAll { $0.id == pending.id }
+            unqueued.append(pending)
+            saveProblem = "Поездку не удалось сохранить на телефоне: \(error.localizedDescription). Повторю."
+        }
+    }
+
+    /// Записать в журнал всё, что ждёт в очереди. Файл удаляется только после подтверждённой записи.
+    func flushQueue() {
+        // Сначала — то, что не легло на диск.
+        for pending in unqueued { enqueue(pending) }
+        let diskQueue = self.queue
+        let loaded = diskQueue.load()
+        let now = Date()
+        let ready = loaded.trips.filter { $0.isReady(at: now) }
+        let minKm = CarPrefs.minTripKm
+        Task { @MainActor [weak self] in
+            let journal = SwiftDataJournal(store: MainStore.shared)
+            var failures: [String] = []
+            for pending in ready {
+                let outcome = TripCommit.commit(pending, queue: diskQueue, journal: journal, minKm: minKm)
+                switch outcome {
+                case let .inserted(record):
+                    self?.tripStored(record, draft: pending.draft)
+                case .alreadyStored, .tooShort:
+                    break
+                case let .failed(message):
+                    failures.append(message)
+                }
+                self?.updateSummary(id: pending.id, outcome: outcome)
+            }
+            guard let self else { return }
+            let left = diskQueue.load()
+            self.pendingTrips = left.trips.count + self.unqueued.count
+            if let storeProblem = MainStore.shared.problem {
+                self.saveProblem = "База на телефоне не открылась (\(storeProblem)). Поездки ждут в очереди и попадут в журнал после перезапуска приложения."
+            } else if let first = failures.first {
+                self.saveProblem = "Поездка не записалась в журнал: \(first). Повторю."
+            } else if left.unreadable > 0 {
+                self.saveProblem = "В очереди \(left.unreadable) нечитаемых файлов — они не удалены, их можно посмотреть в отчёте Lab."
+            } else if self.unqueued.isEmpty {
+                self.saveProblem = nil
+            }
+            // Неудача или поездки ждут одометр — повторяем через минуту.
+            if self.pendingTrips > 0, !self.retryScheduled, MainStore.shared.problem == nil {
+                self.retryScheduled = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + 60) { [weak self] in
+                    self?.retryScheduled = false
+                    self?.flushQueue()
+                }
             }
         }
-        // Конец поездки — место парковки.
-        if let last = finished.track.last {
-            parkHere(lat: last.lat, lon: last.lon, automatic: true, date: finished.lastAlive)
+    }
+
+    /// Сводка на вкладке «Поездка» показывает, записана ли поездка.
+    private func updateSummary(id: String, outcome: TripCommit.Outcome) {
+        guard var summary = lastSummary, summary.id == id else { return }
+        switch outcome {
+        case .inserted, .alreadyStored: summary.save = .saved
+        case .tooShort: summary.save = .tooShort
+        case .failed: summary.save = .waiting(MainStore.shared.problem != nil
+                                              ? "база не открылась — поездка ждёт в очереди"
+                                              : "не записалась — повторю через минуту")
         }
-        resolvePlace(track.first) { name in Self.update(uid: uid) { $0.startPlace = name } }
-        resolvePlace(track.last) { name in Self.update(uid: uid) { $0.endPlace = name } }
+        lastSummary = summary
+    }
+
+    /// Поездка впервые записана в журнал: парковка, уведомление, адреса. При повторной попытке не повторяется.
+    private func tripStored(_ record: TripRecord, draft: TripDraft) {
+        let uid = record.uid
+        if CarPrefs.flag(CarPrefs.notify) {
+            let correction = CarPrefs.fuelCorrection
+            Self.notify(km: record.distanceKm, duration: record.duration, liters: record.fuelLiters.map { $0 * correction }, uid: uid)
+        }
+        // Конец поездки — место парковки.
+        if let last = draft.track.last {
+            parkHere(lat: last.lat, lon: last.lon, automatic: true, date: draft.lastAlive)
+        }
+        resolvePlace(record.track.first) { name in Self.update(uid: uid) { $0.startPlace = name } }
+        resolvePlace(record.track.last) { name in Self.update(uid: uid) { $0.endPlace = name } }
     }
 
     /// Прореживает длинный ряд до заданного числа точек, сохраняя первую и последнюю.
-    static func thin<T>(_ items: [T], limit: Int) -> [T] {
-        guard items.count > limit, limit > 2 else { return items }
-        let step = Double(items.count - 1) / Double(limit - 1)
-        return (0..<limit).map { items[min(items.count - 1, Int((Double($0) * step).rounded()))] }
-    }
+    static func thin<T>(_ items: [T], limit: Int) -> [T] { Series.thin(items, limit: limit) }
 
     private static func update(uid: String, _ change: @escaping (CarTrip) -> Void) {
         Task { @MainActor in
@@ -724,6 +901,7 @@ final class CarTripService: NSObject, ObservableObject, CLLocationManagerDelegat
     }
 
     private static func notify(km: Double, duration: TimeInterval, liters: Double?, uid: String) {
+        guard !AppVariant.isDemo else { return }
         let content = UNMutableNotificationContent()
         content.title = "Поездка записана"
         var parts = ["\(km.formatted(.number.precision(.fractionLength(1)))) км", "\(Int((duration / 60).rounded())) мин"]
@@ -739,7 +917,14 @@ final class CarTripService: NSObject, ObservableObject, CLLocationManagerDelegat
     private static var draftURL: URL? {
         guard let folder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return nil }
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        return folder.appendingPathComponent("car-trip-draft.json")
+        return folder.appendingPathComponent(AppVariant.draftFileName)
+    }
+
+    /// Есть ли на диске черновик незаконченной поездки и сколько он весит — для экрана разработчика Lab.
+    static var draftFileBytes: Int? {
+        guard let url = draftURL,
+              let size = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? NSNumber else { return nil }
+        return size.intValue
     }
 
     private func saveDraft() {
@@ -756,20 +941,13 @@ final class CarTripService: NSObject, ObservableObject, CLLocationManagerDelegat
     /// После перезапуска приложения: незаконченная поездка либо продолжается, либо закрывается.
     private func recoverDraft() {
         guard draft == nil, let url = Self.draftURL, let data = try? Data(contentsOf: url),
-              var saved = try? JSONDecoder().decode(TripDraft.self, from: data) else { return }
-        // Ручная запись ждёт дольше: её заканчивает владелец.
-        let limit = saved.manual ? 1800 : CarPrefs.stopTimeoutSeconds
-        if Date().timeIntervalSince(saved.lastAlive) > limit {
-            removeDraftFile()
-            store(saved, odoEnd: nil)
-            return
-        }
-        // Пока приложение не работало, скорость не писалась — пробел закроет GPS.
-        saved.lastSampleAt = nil
-        saved.lastSpeed = nil
-        draft = saved
+              let saved = try? JSONDecoder().decode(TripDraft.self, from: data) else { return }
+        // Давно прерванная поездка закрывается, недавняя — продолжается (ручная ждёт дольше: её заканчивает владелец).
+        syncEngineConfig()
+        apply(engine.resume(saved, at: Date()))
+        guard let resumed = draft else { return }
         isRecording = true
-        isManual = saved.manual
+        isManual = resumed.manual
         publishDraft()
         startLocation()
         scheduleStaleCheck()
@@ -931,7 +1109,7 @@ final class CarTripService: NSObject, ObservableObject, CLLocationManagerDelegat
 
     /// Значительные перемещения будят приложение в фоне даже без адаптера: так видно, что машина поехала.
     private func startDriveWatch() {
-        guard CarPrefs.flag(CarPrefs.warnNoAdapter), locationManager.authorizationStatus == .authorizedAlways,
+        guard !AppVariant.isDemo, CarPrefs.flag(CarPrefs.warnNoAdapter), locationManager.authorizationStatus == .authorizedAlways,
               CLLocationManager.significantLocationChangeMonitoringAvailable() else { return }
         locationManager.startMonitoringSignificantLocationChanges()
     }
@@ -1016,7 +1194,8 @@ final class CarTripService: NSObject, ObservableObject, CLLocationManagerDelegat
     private func startLocation() {
         let access = locationManager.authorizationStatus
         guard access == .authorizedAlways || access == .authorizedWhenInUse else { return }
-        locationManager.allowsBackgroundLocationUpdates = true
+        // В демо-режиме Lab геопозиция только при открытом приложении.
+        locationManager.allowsBackgroundLocationUpdates = !AppVariant.isDemo
         locationManager.showsBackgroundLocationIndicator = false
         locationManager.startUpdatingLocation()
     }
@@ -1054,24 +1233,34 @@ final class CarTripService: NSObject, ObservableObject, CLLocationManagerDelegat
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
         if let latest = locations.last {
             liveGPSSpeed = latest.speed >= 0 ? latest.speed * 3.6 : nil
+            liveGPSAt = latest.timestamp
             liveAccuracy = latest.horizontalAccuracy >= 0 ? latest.horizontalAccuracy : nil
             liveAltitude = latest.verticalAccuracy >= 0 ? latest.altitude : nil
             liveCourse = latest.course >= 0 ? latest.course : nil
             if latest.horizontalAccuracy >= 0, latest.horizontalAccuracy <= 65 { liveCoordinate = latest.coordinate }
         }
         if let latest = locations.last { checkDrivingWithoutAdapter(latest) }
-        guard draft != nil else { return }
-        for location in locations {
-            let moving = draft?.addLocation(lat: location.coordinate.latitude, lon: location.coordinate.longitude,
-                                            accuracy: location.horizontalAccuracy, gpsSpeed: location.speed,
-                                            altitude: location.verticalAccuracy >= 0 ? location.altitude : nil,
-                                            at: location.timestamp) ?? false
-            // Ручная запись: «жива», пока машина движется.
-            if moving, draft?.manual == true { draft?.lastAlive = location.timestamp }
+        if rawRecorder?.isRecording == true {
+            for location in locations {
+                let t = rawRecorder?.t(location.timestamp) ?? 0
+                raw { _ in .gps(t: t, lat: location.coordinate.latitude, lon: location.coordinate.longitude,
+                                accuracy: location.horizontalAccuracy, speed: location.speed,
+                                altitude: location.verticalAccuracy >= 0 ? location.altitude : nil) }
+            }
         }
+        guard draft != nil else { return }
+        syncEngineConfig()
+        for location in locations {
+            let fix = GPSFix(lat: location.coordinate.latitude, lon: location.coordinate.longitude,
+                             accuracy: location.horizontalAccuracy, speed: location.speed,
+                             altitude: location.verticalAccuracy >= 0 ? location.altitude : nil, at: location.timestamp)
+            apply(engine.gps(fix))
+        }
+        // Адаптер молчит, машина стоит: поездку закрывает время (движок решает сам, когда пора).
+        apply(engine.tick(at: Date()))
+        guard draft != nil else { return }
         // Адаптер молчит, а машина едет — пробег на экране идёт по GPS.
         if !engineAlive { publishDraft() }
-        if draft?.manual == true, Date().timeIntervalSince(lastDraftSave) > 30 { saveDraft() }
         restartPollingIfStalled()
     }
 
@@ -1096,3 +1285,39 @@ final class CarTripService: NSObject, ObservableObject, CLLocationManagerDelegat
         }
     }
 }
+
+#if LAB
+extension CarTripService {
+    /// Снимки экрана Lab: искусственное состояние (без адаптера, GPS и реальных мест).
+    func applyScreenshot(_ state: LabScreenshot.State) {
+        let future = Date().addingTimeInterval(24 * 3600)
+        pollToken += 1
+        screenshotLinkUp = state.obd
+        liveStamps = [:]
+        if state.obd {
+            liveSpeed = state.speed
+            liveRPM = state.speed > 0 ? 2100 : 780
+            liveFuelRate = state.speed > 0 ? 6.4 : 0.8
+            liveCoolant = 89
+            liveVoltage = 14.1
+            for param in LiveParam.allCases { liveStamps[param] = future }
+            liveFuelLevel = nil
+            liveStamps[.fuelLevel] = nil
+        } else {
+            liveSpeed = nil
+            liveRPM = nil
+            liveFuelRate = nil
+        }
+        liveGPSSpeed = state.speed
+        liveGPSAt = future
+        isRecording = state.recording
+        isManual = state.recording && !state.obd
+        liveStart = state.recording ? Date().addingTimeInterval(-23 * 60) : nil
+        liveDistanceKm = state.recording ? 14.6 : 0
+        liveFuelLiters = state.recording && state.obd ? 1.07 : nil
+        status = state.recording ? "Идёт запись поездки" : "Демо: снимок экрана"
+        if let summary = state.summary { lastSummary = summary }
+    }
+}
+#endif
+

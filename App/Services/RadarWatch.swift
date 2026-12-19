@@ -31,7 +31,7 @@ final class RadarWatch: ObservableObject {
 
     /// Навигатор открыт — следим за камерами.
     func start() {
-        guard watch == nil else { return }
+        guard watch == nil, PrivacySettings.isEnabled(.cameras) else { return }
         watch = CarTripService.shared.$liveCoordinate
             .receive(on: DispatchQueue.main)
             .sink { [weak self] coordinate in
@@ -56,12 +56,12 @@ final class RadarWatch: ObservableObject {
     // MARK: Камеры из OpenStreetMap
 
     /// Общедоступные серверы Overpass бывают перегружены — пробуем по очереди.
-    private static let servers = [
+    private static let servers = AppVariant.overpassServers([
         "https://overpass-api.de/api/interpreter",
         "https://overpass.private.coffee/api/interpreter",
         "https://overpass.kumi.systems/api/interpreter",
         "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
-    ]
+    ])
     private var lastTry = Date.distantPast
 
     private func fetch(around here: CLLocation) {
@@ -165,7 +165,7 @@ final class RadarWatch: ObservableObject {
             announced[nearest.camera.id] = Date()
             var phrase = "Впереди камера контроля скорости, через \(rounded) метров"
             if let limit = nearest.camera.limit, Int(limit) != nil { phrase += ". Ограничение \(limit)" }
-            Speaker.shared.say(phrase)
+            Speaker.shared.say(phrase, cloud: false)
         }
     }
 

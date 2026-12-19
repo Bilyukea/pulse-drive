@@ -17,6 +17,17 @@ else
   echo "warning: ANTHROPIC_API_KEY не задан — голосовые команды будут без Claude"
 fi
 
+# Облачный голос Lab (необязательно): без секрета ключ вводится в приложении.
+if [ -n "$GOOGLE_CLOUD_API_KEY" ]; then
+  sed -i '' "s|\$(GOOGLE_CLOUD_API_KEY)|$GOOGLE_CLOUD_API_KEY|" project.yml
+fi
+if [ -n "$OPENAI_API_KEY" ]; then
+  sed -i '' "s|\$(OPENAI_API_KEY)|$OPENAI_API_KEY|" project.yml
+fi
+
+# Коммит сборки — для экрана разработчика Pulse Drive Lab (в рабочей цели не используется).
+sed -i '' "s|\$(PD_GIT_COMMIT)|${CI_COMMIT:-unknown}|" project.yml
+
 brew install xcodegen
 xcodegen generate
 

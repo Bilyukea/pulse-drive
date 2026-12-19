@@ -63,6 +63,7 @@ enum RouteElevation {
 
     /// Профиль высот для линии маршрута; nil — не удалось получить высоты.
     static func profile(for path: [CLLocationCoordinate2D]) async -> ElevationProfile? {
+        guard PrivacySettings.isEnabled(.elevation) else { return nil }
         let (points, distances) = sample(path)
         guard points.count >= 2 else { return nil }
         var heights = [Double?](repeating: nil, count: points.count)

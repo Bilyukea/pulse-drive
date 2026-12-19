@@ -22,7 +22,7 @@ enum GoogleNav {
     }
 
     // Собственный предел: каждое построение маршрута платное сверх бесплатной тысячи в месяц.
-    static let dailyLimit = 30
+    static var dailyLimit: Int { AppVariant.dailyRouteLimit }
     private static let countKey = "nav.routesToday"
     private static let dayKey = "nav.routesDay"
 
@@ -32,13 +32,39 @@ enum GoogleNav {
         return defaults.double(forKey: dayKey) == today ? defaults.integer(forKey: countKey) : 0
     }
 
-    static var canRoute: Bool { routesToday < dailyLimit }
+    static var canRoute: Bool { !AppVariant.isDemo && routesToday < dailyLimit }
 
     static func countRoute() {
         let defaults = UserDefaults.standard
         let today = Day.start().timeIntervalSince1970
         defaults.set(today, forKey: dayKey)
         defaults.set(routesToday + 1, forKey: countKey)
+    }
+
+    // Журнал вызовов маршрутов (Lab, этап D «Квоты»).
+    private static let logKey = "nav.routeLog"
+
+    static var routeLog: RouteQuotaLog {
+        get {
+            guard let data = UserDefaults.standard.data(forKey: logKey),
+                  let log = try? JSONDecoder().decode(RouteQuotaLog.self, from: data) else { return RouteQuotaLog() }
+            return log
+        }
+        set { UserDefaults.standard.set(try? JSONEncoder().encode(newValue), forKey: logKey) }
+    }
+
+    static func logCall(_ call: RouteCall) {
+        guard AppVariant.newInterface else { return }
+        var log = routeLog
+        log.add(call)
+        routeLog = log
+    }
+
+    static func logResult(session: String, result: String) {
+        guard AppVariant.newInterface else { return }
+        var log = routeLog
+        log.finish(session: session, result: result)
+        routeLog = log
     }
 }
 
@@ -59,7 +85,8 @@ struct NavStep: Equatable {
 }
 
 /// Состояние навигации для SwiftUI-оверлея.
-final class NavigationModel: NSObject, ObservableObject, GMSNavigatorListener, GMSMapViewDelegate {
+final class NavigationModel: NSObject, ObservableObject, GMSNavigatorListener, GMSMapViewDelegate,
+                             GMSRoadSnappedLocationProviderListener {
     enum Phase: Equatable {
         case starting
         case guiding
@@ -85,6 +112,13 @@ final class NavigationModel: NSObject, ObservableObject, GMSNavigatorListener, G
     private var theme = 0
     private var cameraMarkers: [Int: GMSMarker] = [:]
     private var searchMarkers: [GMSMarker] = []
+    // Lab: пройденная часть маршрута серым и масштаб по скорости.
+    private var traveled = TraveledPath()
+    private var traveledLine: GMSPolyline?
+    private var speedZoom = SpeedZoom()
+    private var snappedListening = false
+    /// Подход к манёвру (его отмечает экран навигатора) — карта чуть ближе.
+    var maneuverClose = false
     @Published private(set) var target: NavTarget
     /// Промежуточные точки — заезды по пути; конечный пункт остаётся `target`.
     @Published private(set) var stops: [NavTarget] = []
@@ -96,6 +130,9 @@ final class NavigationModel: NSObject, ObservableObject, GMSNavigatorListener, G
     /// Запись поездки начата навигатором (адаптера не было) — закончим её при выходе.
     private var startedManualTrip = false
     private var routed = false
+    /// Для журнала квот: случайный номер сеанса и причина следующего построения маршрута.
+    private let session = RouteQuotaLog.newSession()
+    private var nextReason: RouteCall.Reason = .start
 
     init(target: NavTarget) {
         self.target = target
@@ -117,6 +154,7 @@ final class NavigationModel: NSObject, ObservableObject, GMSNavigatorListener, G
 
     /// Новый пункт назначения во время навигации (голосом).
     func reroute(to newTarget: NavTarget) {
+        nextReason = .reroute
         target = newTarget
         stops = []
         routed = false
@@ -128,12 +166,14 @@ final class NavigationModel: NSObject, ObservableObject, GMSNavigatorListener, G
 
     /// Заехать по пути: ближайшей промежуточной точкой, конечный пункт не меняется.
     func addStop(_ stop: NavTarget) {
+        nextReason = .addStop
         stops.insert(stop, at: 0)
         routed = false
         startRoute()
     }
 
     func removeStop(_ stop: NavTarget) {
+        nextReason = .removeStop
         stops.removeAll { $0.id == stop.id }
         routed = false
         startRoute()
@@ -171,6 +211,53 @@ final class NavigationModel: NSObject, ObservableObject, GMSNavigatorListener, G
     /// Вернуть камеру к машине.
     func recenter() {
         mapView?.cameraMode = .following
+    }
+
+    /// Масштаб по скорости выключен — камера навигатора выбирает масштаб сама.
+    func setSpeedZoom(_ on: Bool) {
+        speedZoom = SpeedZoom()
+        if !on { mapView?.followingZoomLevel = GMSNavigationNoFollowingZoomLevel }
+    }
+
+    /// Lab: слушать положение на дороге (для пройденного участка и масштаба по скорости).
+    private func startSnappedUpdates() {
+        guard AppVariant.newInterface, !snappedListening, let provider = mapView?.roadSnappedLocationProvider else { return }
+        provider.add(self)
+        provider.startUpdatingLocation()
+        snappedListening = true
+    }
+
+    private func stopSnappedUpdates() {
+        guard snappedListening, let provider = mapView?.roadSnappedLocationProvider else { return }
+        provider.remove(self)
+        provider.stopUpdatingLocation()
+        snappedListening = false
+    }
+
+    func locationProvider(_ locationProvider: GMSRoadSnappedLocationProvider, didUpdate location: CLLocation) {
+        guard let mapView, phase == .guiding else { return }
+        // Пройденный участок — серой линией поверх синей линии маршрута.
+        if traveled.add(lat: location.coordinate.latitude, lon: location.coordinate.longitude) {
+            let path = GMSMutablePath()
+            for point in traveled.points { path.add(CLLocationCoordinate2D(latitude: point.lat, longitude: point.lon)) }
+            if let line = traveledLine {
+                line.path = path
+            } else {
+                let line = GMSPolyline(path: path)
+                line.strokeColor = UIColor(white: 0.55, alpha: 0.95)
+                line.strokeWidth = 9
+                line.zIndex = 1000
+                line.map = mapView
+                traveledLine = line
+            }
+        }
+        // Масштаб по скорости — только когда камера следует за машиной и настройка включена.
+        let enabled = UserDefaults.standard.object(forKey: "nav.speedZoom") as? Bool ?? true
+        guard enabled, mapView.cameraMode == .following else { return }
+        let kmh = location.speed >= 0 ? location.speed * 3.6 : CarTripService.shared.liveSpeed
+        if let zoom = speedZoom.update(speedKmh: kmh, maneuverClose: maneuverClose, now: Date()) {
+            mapView.followingZoomLevel = zoom
+        }
     }
 
     /// Голосовые подсказки Google: 0 — без звука, 1 — только важные (пробки, аварии, радары), 2 — все.
@@ -244,7 +331,12 @@ final class NavigationModel: NSObject, ObservableObject, GMSNavigatorListener, G
     private func startRoute() {
         guard let mapView, !routed else { return }
         guard GoogleNav.canRoute else {
-            phase = .failed("Достигнут дневной предел: \(GoogleNav.dailyLimit) маршрутов")
+            GoogleNav.logCall(RouteCall(at: Date(), reason: nextReason, session: session,
+                                        result: AppVariant.isDemo ? "demo" : "limit", counted: false,
+                                        countAfter: GoogleNav.routesToday))
+            phase = .failed(AppVariant.isDemo
+                ? "Демо-режим: маршруты Google выключены"
+                : "Достигнут дневной предел: \(GoogleNav.dailyLimit) маршрутов")
             return
         }
         let waypoints = (stops + [target]).compactMap { point in
@@ -276,7 +368,11 @@ final class NavigationModel: NSObject, ObservableObject, GMSNavigatorListener, G
         mapView.navigator?.remove(self)
         mapView.navigator?.add(self)
         GoogleNav.countRoute()
+        GoogleNav.logCall(RouteCall(at: Date(), reason: nextReason, session: session, result: "pending",
+                                    counted: true, countAfter: GoogleNav.routesToday))
+        let session = self.session
         mapView.navigator?.setDestinations(waypoints) { [weak self] status in
+            GoogleNav.logResult(session: session, result: status == .OK ? "ok" : "status \(status.rawValue)")
             guard let self else { return }
             guard status == .OK else {
                 self.phase = .failed(Self.describe(status))
@@ -287,6 +383,7 @@ final class NavigationModel: NSObject, ObservableObject, GMSNavigatorListener, G
             mapView.followingPerspective = UserDefaults.standard.bool(forKey: "nav.northUp") ? .topDownNorthUp : .tilted
             mapView.cameraMode = .following
             self.phase = .guiding
+            self.startSnappedUpdates()
             self.updateRemaining()
             self.refreshElevation()
             // Без адаптера поездка в журнал пишется по GPS.
@@ -309,6 +406,9 @@ final class NavigationModel: NSObject, ObservableObject, GMSNavigatorListener, G
     /// Выход из навигатора.
     func finish() {
         elevationTask?.cancel()
+        stopSnappedUpdates()
+        traveledLine?.map = nil
+        traveledLine = nil
         if let navigator = mapView?.navigator {
             navigator.isGuidanceActive = false
             navigator.clearDestinations()
@@ -584,6 +684,12 @@ final class YouTubeBrowser: NSObject, ObservableObject, WKNavigationDelegate, WK
     func pause() {
         webView.evaluateJavaScript("document.querySelectorAll('video').forEach(function (v) { v.pause(); });")
     }
+
+    /// Продолжить ролик, который приложение само поставило на паузу (после голосовой команды или рассказа гида).
+    func play() {
+        guard watchID != nil else { return }
+        webView.evaluateJavaScript("document.querySelectorAll('video').forEach(function (v) { v.play(); });")
+    }
 }
 
 struct YouTubeWindow: UIViewRepresentable {
@@ -621,6 +727,8 @@ struct CarNavigationView: View {
     /// Режим «поиск»: страница YouTube на весь экран. Иначе «просмотр»: окно только с роликом.
     @State private var videoFull = true
     @AppStorage("nav.northUp") private var northUp = false
+    /// Lab: масштаб карты по скорости (быстрее — дальше, у манёвра — ближе).
+    @AppStorage("nav.speedZoom") private var speedZoom = true
     /// Голосовые подсказки: 0 — без звука, 1 — только важные, 2 — все.
     @AppStorage("nav.voice") private var voiceLevel = 2
     /// Вид карты: 0 — схема, 1 — спутник, 2 — гибрид, 3 — рельеф.
@@ -646,6 +754,9 @@ struct CarNavigationView: View {
     @AppStorage("pip.h") private var videoH = 0.0
     @State private var dragStart: CGPoint?
     @State private var sizeStart: CGSize?
+    /// Lab: сворачивание приборов на подходе к манёвру (C2).
+    @State private var collapse = ManeuverCollapse()
+    @State private var gaugesCollapsed = false
 
     private let stripHeight: CGFloat = 40
     private let barHeight: CGFloat = 64
@@ -679,7 +790,11 @@ struct CarNavigationView: View {
                         messages
                         // Параметры слева и кнопки справа делят одну высоту — друг друга не выталкивают.
                         HStack(alignment: .top, spacing: 0) {
-                            if gaugesShown { GaugeOverlay() }
+                            if AppVariant.newInterface {
+                                if gaugesShown { CompactGaugeBar(collapsed: gaugesCollapsed) }
+                            } else if gaugesShown {
+                                GaugeOverlay()
+                            }
                             Spacer(minLength: 0)
                             // Кнопки и панель появляются по касанию карты; микрофон остаётся, пока слушает.
                             if panelShown || voice.isListening || guide.phase != .idle {
@@ -713,6 +828,8 @@ struct CarNavigationView: View {
             revealPanel()
         }
         .onChange(of: model.remainingSeconds) { _, _ in publishStatus() }
+        // Lab: у близкого манёвра вторичные показатели сворачиваются, а гид и видео уступают подсказке.
+        .onChange(of: model.step) { _, step in updateCollapse(step) }
         .onChange(of: model.remainingMeters) { _, _ in publishStatus() }
         .onChange(of: model.mapTaps) { _, _ in
             panelShown ? hidePanel() : revealPanel()
@@ -738,9 +855,14 @@ struct CarNavigationView: View {
                 .presentationBackgroundInteraction(.enabled(upThrough: .medium))
         }
         .sheet(isPresented: $gaugePickerShown) {
-            GaugePicker().presentationDetents([.medium, .large])
+            if AppVariant.newInterface {
+                GaugeProfilePicker().presentationDetents([.medium, .large])
+            } else {
+                GaugePicker().presentationDetents([.medium, .large])
+            }
         }
         .onDisappear {
+            if gaugesCollapsed { AudioCoordinator.shared.ended(.navigation) }
             model.finish()
             voice.stop()
             radar.stop()
@@ -1002,6 +1124,14 @@ struct CarNavigationView: View {
                     model.setNorthUp(northUp)
                     revealPanel()
                 }
+                if AppVariant.newInterface {
+                    panelButton(speedZoom ? "plus.magnifyingglass" : "minus.magnifyingglass",
+                                speedZoom ? "По скорости" : "Масштаб: авто", label: "Масштаб карты по скорости") {
+                        speedZoom.toggle()
+                        model.setSpeedZoom(speedZoom)
+                        revealPanel()
+                    }
+                }
                 mapMenu
                 Spacer(minLength: 0)
             }
@@ -1135,6 +1265,20 @@ struct CarNavigationView: View {
     }
 
     /// Строка для плашки свёрнутого навигатора.
+    private func updateCollapse(_ step: NavStep?) {
+        guard AppVariant.newInterface else { return }
+        let id = step.map { "\($0.icon)|\($0.road)|\($0.instruction)" }
+        let collapsed = collapse.update(stepID: model.phase == .guiding ? id : nil, meters: step?.meters, speedKmh: speed)
+        guard collapsed != gaugesCollapsed else { return }
+        gaugesCollapsed = collapsed
+        model.maneuverClose = collapsed
+        if collapsed {
+            AudioCoordinator.shared.began(.navigation)
+        } else {
+            AudioCoordinator.shared.ended(.navigation)
+        }
+    }
+
     private func publishStatus() {
         var parts: [String] = []
         if let seconds = model.remainingSeconds {
@@ -1170,11 +1314,13 @@ struct CarNavigationView: View {
         let searching = !(query ?? "").isEmpty || browser.watchID == nil
         setVideoMode(search: searching)
         showVideo = true
+        AudioCoordinator.shared.began(.media)
     }
 
     private func closeVideo() {
         showVideo = false
         browser.pause()
+        AudioCoordinator.shared.stopped(.media)
     }
 
     /// «Поиск» — страница целиком на весь экран; «просмотр» — в окне только ролик.
