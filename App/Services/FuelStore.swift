@@ -78,7 +78,15 @@ final class FuelStore: ObservableObject {
         var descriptor = FetchDescriptor<CarTrip>(sortBy: [SortDescriptor(\.start)])
         if let since { descriptor.predicate = #Predicate { $0.start >= since } }
         let trips = (try? context.fetch(descriptor)) ?? []
-        return trips.map { FuelMath.TripFuel(start: $0.start, km: $0.distanceKm, rawLiters: $0.fuelLiters) }
+        return trips.map {
+            FuelMath.TripFuel(start: $0.start, km: $0.distanceKm, rawLiters: $0.fuelLiters, estimated: $0.isVirtual)
+        }
+    }
+
+    /// Поездки за последние 60 дней — для оценки расхода поездки без записи.
+    @MainActor
+    func recentTripFuel() -> [FuelMath.TripFuel] {
+        tripFuel(since: Date().addingTimeInterval(-60 * 86400))
     }
 
     private func save() {

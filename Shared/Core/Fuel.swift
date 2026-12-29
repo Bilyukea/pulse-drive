@@ -17,6 +17,8 @@ enum FuelMath {
         var start: Date
         var km: Double
         var rawLiters: Double?
+        /// Литры не измерены, а оценены (поездка без записи) — в остаток идут, в средний расход и поправку нет.
+        var estimated = false
     }
 
     struct Remaining: Equatable {
@@ -55,7 +57,7 @@ enum FuelMath {
     static func range(liters: Double, trips: [TripFuel], factor: Double, recentKm: Double = 300) -> Double? {
         var km = 0.0
         var used = 0.0
-        for trip in trips.sorted(by: { $0.start > $1.start }) {
+        for trip in trips.sorted(by: { $0.start > $1.start }) where !trip.estimated {
             guard let raw = trip.rawLiters, trip.km > 0 else { continue }
             km += trip.km
             used += raw * factor
@@ -82,9 +84,13 @@ enum FuelMath {
         let poured = lastPoured + between.compactMap(\.liters).reduce(0, +)
         let window = trips.filter { $0.start >= previous.date && $0.start < last.date }
         let km = window.map(\.km).reduce(0, +)
-        let knownKm = window.filter { $0.rawLiters != nil }.map(\.km).reduce(0, +)
-        let estimated = window.compactMap(\.rawLiters).reduce(0, +)
-        guard km > 0, knownKm / km >= 0.9, estimated >= 5 else { return nil }
+        let measured = window.filter { $0.rawLiters != nil && !$0.estimated }
+        let knownKm = measured.map(\.km).reduce(0, +)
+        // Путь без измеренного расхода (до 10 %) досчитывается тем же расходом, иначе поправка завышается.
+        let measuredLiters = measured.compactMap(\.rawLiters).reduce(0, +)
+        guard km > 0, knownKm > 0, knownKm / km >= 0.9 else { return nil }
+        let estimated = measuredLiters * km / knownKm
+        guard estimated >= 5 else { return nil }
         return Calibration(factor: min(max(poured / estimated, 0.5), 2), poured: poured, estimated: estimated, km: km)
     }
 }

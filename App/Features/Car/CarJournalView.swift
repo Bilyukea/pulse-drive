@@ -31,6 +31,8 @@ struct CarJournalView: View {
     /// Свежая выгрузка CSV для «Поделиться»; собирается при каждом нажатии (B6).
     @State private var exportFile: ExportFile?
     @ObservedObject private var speedingStore = SpeedingStore.shared
+    @ObservedObject private var missed = MissedTripStore.shared
+    @State private var addingVirtual = false
 
     enum Period: String, CaseIterable, Identifiable {
         case week = "Неделя"
@@ -61,6 +63,9 @@ struct CarJournalView: View {
     var body: some View {
         List {
             statusSection
+            ForEach(missed.gaps, id: \.before) { gap in
+                Section { MissedTripCard(gap: gap) }
+            }
             totalsSection
             ForEach(days, id: \.day) { group in
                 Section(group.day.formatted(.dateTime.weekday(.wide).day().month(.wide))) {
@@ -115,6 +120,10 @@ struct CarJournalView: View {
                 }
             }
             ToolbarItem(placement: .topBarTrailing) {
+                Button { addingVirtual = true } label: { Image(systemName: "plus") }
+                    .accessibilityLabel("Добавить поездку без записи")
+            }
+            ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     Button {
                         exportFile = CarExport.makeCSV(periodTrips, correction: correction).map(ExportFile.init)
@@ -136,6 +145,7 @@ struct CarJournalView: View {
         .sheet(item: $exportFile) { file in
             ShareSheet(items: [file.url])
         }
+        .sheet(isPresented: $addingVirtual) { VirtualTripView() }
         .onAppear { service.wake() }
     }
 
@@ -288,6 +298,12 @@ struct CarTripRow: View {
             }
             if !route.isEmpty {
                 Text(route).font(.footnote).foregroundStyle(.secondary).lineLimit(2)
+            }
+            if trip.isVirtual {
+                Label("Без записи · оценка" + (trip.note.isEmpty ? "" : " · \(trip.note)"),
+                      systemImage: "point.topleft.down.to.point.bottomright.filled.curvepath")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
             }
             HStack(spacing: 10) {
                 Text(CarFormat.duration(trip.duration))

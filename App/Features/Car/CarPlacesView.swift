@@ -19,7 +19,6 @@ struct CarPlacesView: View {
     @ObservedObject private var commandVoice = VoiceCommander.shared.voice
     @ObservedObject private var router = AppRouter.shared
     @Environment(\.scenePhase) private var scenePhase
-    @AppStorage(VoiceCommander.autoRouteKey) private var autoRoute = true
 
     /// Найденное место, ещё не сохранённое.
     struct FoundPlace: Identifiable {
@@ -86,17 +85,16 @@ struct CarPlacesView: View {
         .onAppear {
             service.startMonitoring()
             search.focus(on: service.liveCoordinate)
-            startRouteVoice()
         }
         .onDisappear {
             service.stopMonitoring()
             commander.stopRouteListening()
         }
         .onChange(of: router.selectedTab) { _, tab in
-            if tab == .go { startRouteVoice() } else { commander.stopRouteListening() }
+            if tab != .go { commander.stopRouteListening() }
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active { startRouteVoice() } else { commander.stopRouteListening() }
+            if phase != .active { commander.stopRouteListening() }
         }
         .onChange(of: router.navTarget?.id) { _, id in
             if id != nil { commander.stopRouteListening() }
@@ -118,12 +116,8 @@ struct CarPlacesView: View {
 
     // MARK: - Голос: «Построй маршрут на …»
 
-    /// Экран «Куда едем» сам слушает команду, пока он открыт (до полутора минут).
-    private func startRouteVoice() {
-        guard AppVariant.newInterface, autoRoute, router.selectedTab == .go, router.navTarget == nil,
-              scenePhase == .active, !voice.isListening else { return }
-        commander.startRouteListening()
-    }
+    // Автоматическое прослушивание при открытии экрана выключено (владелец, 30.12.2026: «работает не очень
+    // хорошо, надо подумать, как сделать лучше»). Слушать — по нажатию на строку ниже.
 
     @ViewBuilder
     private var routeVoiceSection: some View {
@@ -134,7 +128,7 @@ struct CarPlacesView: View {
                     .foregroundStyle(commander.routeListeningUntil != nil ? Color.red : Color.secondary)
                     .symbolEffect(.variableColor.iterative, isActive: commander.routeListeningUntil != nil)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(commander.routeListeningUntil != nil ? "Слушаю: «Построй маршрут на …»" : "Голос выключен")
+                    Text(commander.routeListeningUntil != nil ? "Слушаю: «Построй маршрут на …»" : "Сказать, куда едем")
                         .font(.subheadline.weight(.semibold))
                     Text(commander.routeListeningUntil != nil
                          ? (commandVoice.transcript.isEmpty ? "Назовите сохранённое место, адрес или объект"
@@ -155,10 +149,6 @@ struct CarPlacesView: View {
                 }
             }
             .accessibilityAddTraits(.isButton)
-        } footer: {
-            if !autoRoute {
-                Text("Автоматическое прослушивание выключено в «Авто → Голос».")
-            }
         }
     }
 

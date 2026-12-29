@@ -153,3 +153,68 @@ final class YesNoTests: XCTestCase {
         XCTAssertNil(YesNo.parse("дача"), "«да» только отдельным словом")
     }
 }
+
+/// Поездка без записи: разрыв, расход, трек, длительность; оценённые литры не портят поправку.
+final class VirtualTripTests: XCTestCase {
+    private let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+
+    func testGapBetweenTrips() {
+        let end = TripPoint(t: 600, lat: 0, lon: 0)
+        let near = TripPoint(t: 0, lat: 0, lon: 0.001)     // ~111 м
+        let far = TripPoint(t: 0, lat: 0, lon: 0.01)       // ~1,1 км
+        XCTAssertNil(VirtualTrip.gap(previousEnd: end, previousEndDate: t0, previousName: "А",
+                                     nextStart: near, nextStartDate: t0.addingTimeInterval(3600), nextName: "Б"))
+        let gap = VirtualTrip.gap(previousEnd: end, previousEndDate: t0, previousName: "А",
+                                  nextStart: far, nextStartDate: t0.addingTimeInterval(3600), nextName: "Б")
+        XCTAssertEqual(gap?.fromName, "А")
+        XCTAssertEqual(gap?.toName, "Б")
+        XCTAssertEqual(gap?.meters ?? 0, 1113, accuracy: 5)
+        // Новая поездка сразу после прежней (меньше 5 минут) — продолжение, не разрыв.
+        XCTAssertNil(VirtualTrip.gap(previousEnd: end, previousEndDate: t0, previousName: "А",
+                                     nextStart: far, nextStartDate: t0.addingTimeInterval(120), nextName: "Б"))
+        XCTAssertNil(VirtualTrip.gap(previousEnd: nil, previousEndDate: t0, previousName: "А",
+                                     nextStart: far, nextStartDate: t0.addingTimeInterval(3600), nextName: "Б"))
+    }
+
+    func testFuelFromRecentTrips() {
+        let recent = (0..<8).map {
+            FuelMath.TripFuel(start: t0.addingTimeInterval(Double($0) * 3600), km: 50, rawLiters: 4)   // 8 л/100
+        }
+        XCTAssertEqual(VirtualTrip.rawLiters(km: 25, recent: recent), 2, accuracy: 0.0001)
+        // Оценённые поездки в средний расход не входят; своих данных нет — расход по умолчанию.
+        let onlyVirtual = [FuelMath.TripFuel(start: t0, km: 100, rawLiters: 20, estimated: true)]
+        XCTAssertEqual(VirtualTrip.rawLiters(km: 10, recent: onlyVirtual), 0.75, accuracy: 0.0001)
+    }
+
+    func testTrackSpreadsTimeByDistance() {
+        let route: [(lat: Double, lon: Double)] = [(0, 0), (0, 0.001), (0, 0.003)]
+        let track = VirtualTrip.track(route: route, duration: 300)
+        XCTAssertEqual(track.count, 3)
+        XCTAssertEqual(track[0].t, 0)
+        XCTAssertEqual(track[1].t, 100, accuracy: 0.5)
+        XCTAssertEqual(track[2].t, 300, accuracy: 0.001)
+        XCTAssertEqual(track[1].kmh ?? 0, 333.9 / 300 * 3.6, accuracy: 0.1)
+        XCTAssertTrue(VirtualTrip.track(route: [(0, 0)], duration: 300).isEmpty)
+    }
+
+    func testDuration() {
+        XCTAssertEqual(VirtualTrip.duration(start: t0, end: t0.addingTimeInterval(1800), expected: 600), 1800)
+        XCTAssertEqual(VirtualTrip.duration(start: t0, end: nil, expected: 600), 600)
+        XCTAssertEqual(VirtualTrip.duration(start: t0, end: t0.addingTimeInterval(-5), expected: 10), 60)
+    }
+
+    func testEstimatedTripsCountInRemainingButNotInCalibration() {
+        let fills = [FuelFill(date: t0, liters: nil, full: true),
+                     FuelFill(date: t0.addingTimeInterval(96 * 3600), liters: 33, full: true)]
+        var trips = (0..<8).map { FuelMath.TripFuel(start: t0.addingTimeInterval(Double($0) * 36000 + 60), km: 50, rawLiters: 4) }
+        XCTAssertEqual(FuelMath.remaining(capacity: 50, fills: [fills[0]],
+                                          trips: trips + [FuelMath.TripFuel(start: t0.addingTimeInterval(30), km: 25,
+                                                                            rawLiters: 2, estimated: true)],
+                                          factor: 1)?.liters ?? 0, 50 - 32 - 2, accuracy: 0.0001)
+        // 25 км без измеренного расхода из 425 — меньше 10 %: досчитываются тем же расходом (8 л/100).
+        trips.append(FuelMath.TripFuel(start: t0.addingTimeInterval(30), km: 25, rawLiters: 2, estimated: true))
+        let calibration = FuelMath.calibration(fills: fills, trips: trips)
+        XCTAssertEqual(calibration?.estimated ?? 0, 34, accuracy: 0.0001)
+        XCTAssertEqual(calibration?.factor ?? 0, 33.0 / 34.0, accuracy: 0.0001)
+    }
+}

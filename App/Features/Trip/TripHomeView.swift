@@ -23,6 +23,7 @@ struct TripHomeView: View {
     @AppStorage(CarPrefs.enabled) private var autoRecord = false
     @AppStorage(CarPrefs.carName) private var carName = CarPrefs.defaultCarName
     @AppStorage("trip.summaryDismissed") private var dismissedSummary = ""
+    @ObservedObject private var missed = MissedTripStore.shared
     /// Карточка аккумулятора — только если включена в разделе «Аккумулятор».
     @AppStorage(BatteryPrefs.onHomeKey) private var batteryOnHome = false
     @State private var confirmStop = false
@@ -138,6 +139,9 @@ struct TripHomeView: View {
                     .font(.subheadline)
                     .foregroundStyle(autoRecord ? Color.secondary : Color.orange)
             }
+        }
+        ForEach(missed.gaps, id: \.before) { gap in
+            card { MissedTripCard(gap: gap) }
         }
         NavigationLink { FuelView() } label: {
             card { FuelHomeCard() }
