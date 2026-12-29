@@ -869,6 +869,7 @@ final class CarTripService: NSObject, ObservableObject, CLLocationManagerDelegat
         // Остаток топлива — заново по журналу; превышения — по ограничениям OpenStreetMap.
         if AppVariant.newInterface {
             let track = record.track
+            Self.checkGap(before: record)
             Task { @MainActor in
                 FuelStore.shared.recompute()
                 await SpeedingStore.shared.analyze(uid: uid, track: track)
@@ -880,6 +881,25 @@ final class CarTripService: NSObject, ObservableObject, CLLocationManagerDelegat
 
     /// Прореживает длинный ряд до заданного числа точек, сохраняя первую и последнюю.
     static func thin<T>(_ items: [T], limit: Int) -> [T] { Series.thin(items, limit: limit) }
+
+    /// Новая поездка началась не там, где закончилась предыдущая (дальше 300 м и не сразу) — машину перегоняли
+    /// без записи: предложить добавить поездку без записи (решение 36).
+    private static func checkGap(before record: TripRecord) {
+        let start = record.start
+        let uid = record.uid
+        let first = record.track.first
+        Task { @MainActor in
+            let context = MainStore.shared.container.mainContext
+            var descriptor = FetchDescriptor<CarTrip>(predicate: #Predicate { $0.end <= start && $0.uid != uid },
+                                                      sortBy: [SortDescriptor(\.end, order: .reverse)])
+            descriptor.fetchLimit = 1
+            guard let previous = try? context.fetch(descriptor).first,
+                  let gap = VirtualTrip.gap(previousEnd: previous.track.last, previousEndDate: previous.end,
+                                            previousName: previous.endPlace, nextStart: first, nextStartDate: start,
+                                            nextName: "") else { return }
+            MissedTripStore.shared.add(gap)
+        }
+    }
 
     private static func update(uid: String, _ change: @escaping (CarTrip) -> Void) {
         Task { @MainActor in

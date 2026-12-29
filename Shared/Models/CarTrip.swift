@@ -41,6 +41,8 @@ final class CarTrip {
     var segmentsData: Data = Data()
     /// Цена топлива за литр на момент поездки (Lab 0.4); nil — поездка старше или цена не была введена.
     var fuelPrice: Double?
+    /// Поездка без записи (2.1): маршрут построен по дорогам, время и расход — оценка (машину вёл кто-то другой).
+    var isVirtual: Bool = false
 
     init(start: Date = Date(), end: Date = Date()) {
         self.start = start

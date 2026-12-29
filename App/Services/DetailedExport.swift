@@ -42,6 +42,8 @@ enum DetailedExport {
         var samples: [TripSample]
         /// Участки: откуда расстояние (адаптер или GPS), где измерялся расход.
         var segments: [TripSegment]
+        /// Поездка без записи: маршрут, время и расход — оценка.
+        var virtual: Bool
         var speeding: SpeedLimits.Stats?
         var googleSpeeding: [SpeedingStore.GoogleMark]
     }
@@ -61,6 +63,7 @@ enum DetailedExport {
                      maxSpeedKmh: trip.maxSpeed, coolantC: trip.coolantC, odometerStartKm: trip.odoStartKm,
                      odometerEndKm: trip.odoEndKm, fuelLevelStart: trip.fuelLevelStart, fuelLevelEnd: trip.fuelLevelEnd,
                      track: trip.track, samples: trip.samples, segments: trip.segments,
+                     virtual: trip.isVirtual,
                      speeding: speeding.results[trip.uid],
                      googleSpeeding: speeding.googleMarks(from: trip.start, to: trip.end))
             },

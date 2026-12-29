@@ -133,8 +133,16 @@ struct CarTripDetailView: View {
             }
 
             if AppVariant.newInterface {
-                qualitySection
-                SpeedingSection(uid: trip.uid, track: trip.track, start: trip.start, end: trip.end)
+                if trip.isVirtual {
+                    Section {
+                        Label("Поездка без записи: маршрут построен по дорогам, время и расход — оценка.",
+                              systemImage: "point.topleft.down.to.point.bottomright.filled.curvepath")
+                            .font(.footnote)
+                    }
+                } else {
+                    qualitySection
+                    SpeedingSection(uid: trip.uid, track: trip.track, start: trip.start, end: trip.end)
+                }
             }
 
             Section("Заметка") {

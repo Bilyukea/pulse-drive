@@ -380,7 +380,6 @@ final class VoiceCommander: ObservableObject {
     /// Слушать команду «Построй маршрут на …» (владелец, 19.12.2026): фразы без неё отбрасываются на телефоне,
     /// в облако уходит только фраза с командой. Слушает до `seconds` секунд, фраза за фразой.
     func startRouteListening(seconds: TimeInterval = 90) {
-        guard UserDefaults.standard.object(forKey: Self.autoRouteKey) as? Bool ?? true else { return }
         guard AppRouter.shared.navTarget == nil else { return }
         routeListeningUntil = Date().addingTimeInterval(seconds)
         listenForRoute()

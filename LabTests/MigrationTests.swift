@@ -111,6 +111,7 @@ final class MigrationTests: XCTestCase {
         XCTAssertEqual(obd.fuelPer100(factor: 1) ?? 0, 1.6 / 21.4 * 100, accuracy: 1e-9)
         XCTAssertEqual(obd.note, "заметка")
         XCTAssertEqual(obd.startPlace, "Дом")
+        XCTAssertFalse(obd.isVirtual, "старые поездки — записанные, не «без записи»")
         XCTAssertEqual(gps.distanceKm, 7.5, accuracy: 1e-9)
 
         // 3. Склейка старых поездок разного типа — по новым правилам (B3).
