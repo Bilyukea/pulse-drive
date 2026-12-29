@@ -24,6 +24,12 @@ struct TripHomeView: View {
     @AppStorage(CarPrefs.carName) private var carName = CarPrefs.defaultCarName
     @AppStorage("trip.summaryDismissed") private var dismissedSummary = ""
     @ObservedObject private var missed = MissedTripStore.shared
+    @AppStorage(DashboardControl.profileKey) private var gaugeProfileRaw = GaugeProfile.city.rawValue
+    @AppStorage(DashboardControl.customKey) private var gaugeCustomRaw = DashboardControl.defaultCustom
+    @AppStorage(CarPrefs.fuelPrice) private var fuelPrice = 0.0
+    @AppStorage(CarPrefs.tankLiters) private var tankLiters = 0.0
+    @State private var showGauges = false
+    @State private var gaugeRefresh = 0
     /// Карточка аккумулятора — только если включена в разделе «Аккумулятор».
     @AppStorage(BatteryPrefs.onHomeKey) private var batteryOnHome = false
     @State private var confirmStop = false
@@ -222,6 +228,7 @@ struct TripHomeView: View {
             metric(CarFormat.km(service.liveDistanceKm), "пройдено")
             metric(averageConsumption.map { "≈\($0.short)" } ?? "—", "л/100 · расчёт")
         }
+        gaugeTiles(now: now)
         TripMapView(segments: TrackSegment.build(service.liveTrack),
                     start: service.liveTrack.first.map(TrackSegment.coordinate),
                     showsUser: true, position: $position)
@@ -241,6 +248,36 @@ struct TripHomeView: View {
                     .frame(maxWidth: .infinity, minHeight: PulseStyle.tap)
             }
             .buttonStyle(.bordered)
+        }
+    }
+
+    /// Приборы выбранного профиля (те же, что в навигаторе) плитками. В отличие от плашки навигатора, здесь
+    /// выбранный прибор виден всегда: нет данных с адаптера — «—», чтобы было понятно, что он выбран, но не читается.
+    @ViewBuilder
+    private func gaugeTiles(now: Date) -> some View {
+        let _ = gaugeRefresh
+        let profile = GaugeProfile(rawValue: gaugeProfileRaw) ?? .city
+        let gauges = DashboardControl.gauges(profile)
+        let values = GaugeValues(service: service, now: now, price: fuelPrice, tank: tankLiters)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Приборы · \(profile.title)").font(.subheadline.weight(.semibold))
+                Spacer()
+                Button("Изменить") { showGauges = true }.font(.subheadline)
+            }
+            if gauges.isEmpty {
+                Text("В профиле «\(profile.title)» приборов нет.").font(.footnote).foregroundStyle(.secondary)
+            } else {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 3), spacing: 10) {
+                    ForEach(gauges, id: \.self) { gauge in
+                        metric(values.text(gauge) ?? "—", gauge.title)
+                            .foregroundStyle(values.warning(gauge) ? Color.red : Color.primary)
+                    }
+                }
+            }
+        }
+        .sheet(isPresented: $showGauges, onDismiss: { gaugeRefresh += 1 }) {
+            GaugeProfilePicker().presentationDetents([.medium, .large])
         }
     }
 
