@@ -33,6 +33,7 @@ struct CarJournalView: View {
     @ObservedObject private var speedingStore = SpeedingStore.shared
     @ObservedObject private var missed = MissedTripStore.shared
     @State private var addingVirtual = false
+    @State private var exportingPeriod = false
 
     enum Period: String, CaseIterable, Identifiable {
         case week = "Неделя"
@@ -130,22 +131,27 @@ struct CarJournalView: View {
                     } label: {
                         Label("Таблица CSV (поездка — строка)", systemImage: "tablecells")
                     }
+                    .disabled(periodTrips.isEmpty)
                     Button {
                         exportFile = DetailedExport.make(periodTrips, correction: correction).map(ExportFile.init)
                     } label: {
                         Label("Подробно (JSON): треки и отсчёты", systemImage: "doc.text.magnifyingglass")
                     }
+                    .disabled(periodTrips.isEmpty)
+                    Button { exportingPeriod = true } label: {
+                        Label("За период: для разбора и Google Earth…", systemImage: "globe.europe.africa")
+                    }
                 } label: {
                     Image(systemName: "square.and.arrow.up")
                 }
                 .accessibilityLabel("Выгрузить поездки")
-                .disabled(periodTrips.isEmpty)
             }
         }
         .sheet(item: $exportFile) { file in
             ShareSheet(items: [file.url])
         }
         .sheet(isPresented: $addingVirtual) { VirtualTripView() }
+        .sheet(isPresented: $exportingPeriod) { PeriodExportView() }
         .onAppear { service.wake() }
     }
 
