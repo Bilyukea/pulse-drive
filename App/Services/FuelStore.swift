@@ -17,6 +17,8 @@ final class FuelStore: ObservableObject {
     @Published private(set) var fills: [FuelFill] = []
     @Published private(set) var remaining: FuelMath.Remaining?
     @Published private(set) var rangeKm: Double?
+    /// Сколько, по расчёту, оставалось в баке перед каждой заправкой (ключ — id заправки).
+    @Published private(set) var beforeFill: [UUID: Double] = [:]
     /// Сообщение о последней поправке расхода.
     @Published private(set) var calibrationNote: String?
 
@@ -60,6 +62,13 @@ final class FuelStore: ObservableObject {
         let factor = CarPrefs.fuelCorrection
         let since = fills.filter(\.full).map(\.date).max()
         let trips = tripFuel(since: since.map { $0.addingTimeInterval(-60 * 86400) })
+        // Остаток перед каждой заправкой — по всем поездкам (заправки могут быть старше окна выше).
+        let allTrips = tripFuel(since: nil)
+        var before: [UUID: Double] = [:]
+        for fill in fills {
+            before[fill.id] = FuelMath.before(fill, capacity: Self.capacity, fills: fills, trips: allTrips, factor: factor)
+        }
+        beforeFill = before
         let service = CarTripService.shared
         let current = service.isRecording ? (service.liveFuelLiters ?? 0) : 0
         remaining = FuelMath.remaining(capacity: Self.capacity, fills: fills, trips: trips, factor: factor, current: current)

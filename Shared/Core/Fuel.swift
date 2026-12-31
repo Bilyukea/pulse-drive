@@ -53,6 +53,13 @@ enum FuelMath {
         return Remaining(liters: max(0, liters), since: full.date, unknownKm: unknownKm)
     }
 
+    /// Сколько, по расчёту, оставалось в баке перед заправкой: всё, что было до неё (заправки и поездки).
+    /// nil — до неё не было ни одного «полного бака», считать не от чего.
+    static func before(_ fill: FuelFill, capacity: Double, fills: [FuelFill], trips: [TripFuel], factor: Double) -> Double? {
+        remaining(capacity: capacity, fills: fills.filter { $0.date < fill.date },
+                  trips: trips.filter { $0.start < fill.date }, factor: factor)?.liters
+    }
+
     /// Запас хода, км: остаток делить на средний расход последних поездок (до `recentKm` км).
     static func range(liters: Double, trips: [TripFuel], factor: Double, recentKm: Double = 300) -> Double? {
         var km = 0.0

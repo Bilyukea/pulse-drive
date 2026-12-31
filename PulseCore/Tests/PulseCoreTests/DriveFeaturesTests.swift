@@ -247,3 +247,21 @@ final class TripImportTests: XCTestCase {
         XCTAssertEqual(TripImport.overlap(item("x", from: 0, to: 60), item("y", from: 20, to: 30)), 1, accuracy: 0.0001)
     }
 }
+
+/// Сколько оставалось в баке перед заправкой (владелец забыл посмотреть перед полным баком).
+final class FuelBeforeFillTests: XCTestCase {
+    private let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+
+    func testLitersBeforeFill() {
+        let first = FuelFill(date: t0, liters: nil, full: true)
+        let topUp = FuelFill(date: t0.addingTimeInterval(30 * 3600), liters: 5, full: false)
+        let second = FuelFill(date: t0.addingTimeInterval(60 * 3600), liters: 38, full: true)
+        let trips = (0..<6).map { FuelMath.TripFuel(start: t0.addingTimeInterval(Double($0) * 10 * 3600 + 60), km: 60, rawLiters: 5) }
+        let fills = [first, topUp, second]
+        // 50 − 3×5 (до долива) + 5 − 3×5 = 25 л перед вторым полным баком.
+        XCTAssertEqual(FuelMath.before(second, capacity: 50, fills: fills, trips: trips, factor: 1) ?? 0, 25, accuracy: 0.0001)
+        // Перед доливом: 50 − 3×5 × 1,1 = 33,5 л.
+        XCTAssertEqual(FuelMath.before(topUp, capacity: 50, fills: fills, trips: trips, factor: 1.1) ?? 0, 33.5, accuracy: 0.0001)
+        XCTAssertNil(FuelMath.before(first, capacity: 50, fills: fills, trips: trips, factor: 1), "до первого полного бака считать не от чего")
+    }
+}
