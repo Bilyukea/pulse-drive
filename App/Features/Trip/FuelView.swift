@@ -76,6 +76,14 @@ struct FuelView: View {
                                 Text(fill.liters.map { "\($0.short) л" } ?? "—").monospacedDigit()
                                 Text(fill.date.formatted(.dateTime.day().month().hour().minute()))
                                     .font(.caption).foregroundStyle(.secondary)
+                                if let before = store.beforeFill[fill.id] {
+                                    Text("перед заправкой ≈\(before.short) л")
+                                        .font(.caption).foregroundStyle(.secondary)
+                                    if fill.full, let poured = fill.liters {
+                                        Text("по расчёту влезало ≈\(max(0, capacity - before).short) л, залито \(poured.short)")
+                                            .font(.caption2).foregroundStyle(.secondary)
+                                    }
+                                }
                             }
                         }
                         .swipeActions { Button("Удалить", role: .destructive) { store.delete(fill) } }

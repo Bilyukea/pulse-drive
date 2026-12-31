@@ -45,6 +45,18 @@ struct RootView: View {
         .animation(.easeInOut(duration: 0.25), value: router.navMinimized)
         .animation(.easeInOut(duration: 0.25), value: router.navTarget?.id)
         .onAppear { DispatchQueue.main.async { KeyboardDismiss.install() } }
+        // Файл выгрузки, открытый из «Поделиться» / AirDrop («Открыть в Pulse Drive»), — импорт поездок.
+        .onOpenURL { url in
+            guard url.isFileURL, url.pathExtension.lowercased() == "json" else { return }
+            router.importSummary = TripImporter.run(url)
+        }
+        .alert("Импорт поездок", isPresented: Binding(
+            get: { router.importSummary != nil },
+            set: { if !$0 { router.importSummary = nil } }), presenting: router.importSummary) { _ in
+            Button("OK") { router.importSummary = nil }
+        } message: { summary in
+            Text(summary.text)
+        }
         // По прибытии в несохранённое место: «Сохранить ли новое место назначения?» (ответ голосом или кнопкой).
         .alert("Сохранить новое место назначения?", isPresented: Binding(
             get: { router.arrivalToSave != nil },

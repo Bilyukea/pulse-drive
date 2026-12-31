@@ -11,6 +11,8 @@ final class AppRouter: ObservableObject {
     @Published var selectedTab: MainTab = .go
     /// Приехали в место, которого нет среди сохранённых, — спросить, сохранить ли его.
     @Published var arrivalToSave: NavTarget?
+    /// Итог импорта поездок (файл открыт из «Поделиться» или выбран в «Истории»).
+    @Published var importSummary: TripImporter.Summary?
     @Published var navTarget: NavTarget? {
         didSet { if navTarget == nil { lastDestination = nil } }
     }
