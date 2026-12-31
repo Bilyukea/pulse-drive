@@ -218,3 +218,32 @@ final class VirtualTripTests: XCTestCase {
         XCTAssertEqual(calibration?.factor ?? 0, 33.0 / 34.0, accuracy: 0.0001)
     }
 }
+
+/// Импорт поездок с другого телефона: без дублей, записанная поездка заменяет поездку без записи.
+final class TripImportTests: XCTestCase {
+    private let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+
+    private func item(_ uid: String, from: Double, to: Double, virtual: Bool = false) -> TripImport.Item {
+        TripImport.Item(uid: uid, start: t0.addingTimeInterval(from * 60), end: t0.addingTimeInterval(to * 60), virtual: virtual)
+    }
+
+    func testDecisions() {
+        let existing = [item("a", from: 0, to: 30),
+                        item("manual", from: 100, to: 125, virtual: true),
+                        item("b", from: 200, to: 220)]
+        let incoming = [item("a", from: 0, to: 30),                  // та же поездка
+                        item("real", from: 98, to: 128),             // записанная вместо ручной
+                        item("dup", from: 202, to: 219),             // то же время, что записанная «b»
+                        item("new", from: 300, to: 320),             // новая
+                        item("manual2", from: 101, to: 124, virtual: true)]
+        XCTAssertEqual(TripImport.decide(incoming: incoming, existing: existing),
+                       [.sameTrip, .replacesVirtual("manual"), .overlapsRecorded("b"), .insert, .overlapsRecorded("manual")])
+    }
+
+    func testOverlap() {
+        XCTAssertEqual(TripImport.overlap(item("x", from: 0, to: 10), item("y", from: 5, to: 30)), 0.5, accuracy: 0.0001)
+        XCTAssertEqual(TripImport.overlap(item("x", from: 0, to: 10), item("y", from: 10, to: 30)), 0)
+        // Короткая поездка внутри длинной — та же.
+        XCTAssertEqual(TripImport.overlap(item("x", from: 0, to: 60), item("y", from: 20, to: 30)), 1, accuracy: 0.0001)
+    }
+}

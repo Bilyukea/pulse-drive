@@ -1,5 +1,6 @@
 import SwiftUI
 import SwiftData
+import UniformTypeIdentifiers
 
 /// Форматы журнала пробегов.
 enum CarFormat {
@@ -34,6 +35,7 @@ struct CarJournalView: View {
     @ObservedObject private var missed = MissedTripStore.shared
     @State private var addingVirtual = false
     @State private var exportingPeriod = false
+    @State private var importing = false
 
     enum Period: String, CaseIterable, Identifiable {
         case week = "Неделя"
@@ -141,6 +143,10 @@ struct CarJournalView: View {
                     Button { exportingPeriod = true } label: {
                         Label("За период: для разбора и Google Earth…", systemImage: "globe.europe.africa")
                     }
+                    Divider()
+                    Button { importing = true } label: {
+                        Label("Импорт поездок с другого телефона…", systemImage: "square.and.arrow.down")
+                    }
                 } label: {
                     Image(systemName: "square.and.arrow.up")
                 }
@@ -152,6 +158,9 @@ struct CarJournalView: View {
         }
         .sheet(isPresented: $addingVirtual) { VirtualTripView() }
         .sheet(isPresented: $exportingPeriod) { PeriodExportView() }
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.json]) { result in
+            if case .success(let url) = result { AppRouter.shared.importSummary = TripImporter.run(url) }
+        }
         .onAppear { service.wake() }
     }
 

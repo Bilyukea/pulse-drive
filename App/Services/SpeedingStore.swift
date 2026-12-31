@@ -88,6 +88,12 @@ final class SpeedingStore: ObservableObject {
         return total
     }
 
+    /// Итог поездки, перенесённой с другого телефона.
+    func importResult(_ stats: SpeedLimits.Stats, uid: String) {
+        results[uid] = stats
+        save()
+    }
+
     func forget(uid: String) {
         results[uid] = nil
         save()
